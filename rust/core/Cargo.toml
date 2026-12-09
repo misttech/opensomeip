@@ -1,0 +1,21 @@
+# Copyright 2026 Mist Tecnologia LTDA. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "opensomeip-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Port of OpenSOME/IP src/core: the session manager"
+
+[lib]
+name = "opensomeip_core"
+
+[features]
+default = ["host"]
+# The backend for a hosted operating system.
+host = ["opensomeip-platform/host"]
+
+[dependencies]
+opensomeip-platform.workspace = true

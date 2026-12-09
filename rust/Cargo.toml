@@ -5,7 +5,7 @@
 # README.md and PORTING.md.
 [workspace]
 resolver = "3"
-members = ["common", "platform", "someip"]
+members = ["common", "platform", "someip", "serialization", "core"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,8 +15,11 @@ publish = false
 
 [workspace.dependencies]
 opensomeip-common = { path = "common" }
-opensomeip-platform = { path = "platform" }
+# A crate that needs threads or the clock turns a backend on through its own `host` feature.
+opensomeip-platform = { path = "platform", default-features = false }
 opensomeip-someip = { path = "someip" }
+opensomeip-serialization = { path = "serialization" }
+opensomeip-core = { path = "core" }
 
 # The C++ build does not unwind across the C API (docs/safety/FFI_C_API.md); neither does
 # this one.
