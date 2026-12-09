@@ -976,7 +976,8 @@ private:
         platform::String<> sd_address;
         uint16_t sd_port = 0;
         transport::Endpoint sd_peer = sender;
-        if (message.ipv4_sd_endpoint(sd_address, sd_port)) {
+        if (message.ipv4_sd_endpoint(sd_address, sd_port) &&
+            sd_address_in_configured_subnet(config_, sd_address)) {
             sd_peer = transport::Endpoint(sd_address, sd_port);
         }
         bool channel_rebooted = false;
@@ -1003,6 +1004,9 @@ private:
 
         for (const auto& entry_var : message.get_entries()) {
             const SdEntry* entry = get_entry_ptr(entry_var);
+            if (message.entry_references_endpoint_outside_subnet(*entry, config_)) {
+                continue;
+            }
             switch (entry->get_type()) {
                 case EntryType::OFFER_SERVICE:
                     if (const auto* se = std::get_if<ServiceEntry>(&entry_var)) {

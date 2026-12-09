@@ -3,9 +3,9 @@
 ## Summary
 
 - **Spec Requirements (open-someip-spec)**: 748
-- **Implementation Requirements (OpenSOMEIP)**: 698
+- **Implementation Requirements (OpenSOMEIP)**: 699
   - Spec-derived: 452
-  - Implementation-derived: 246
+  - Implementation-derived: 247
 - **Mapped Spec Requirements**: 745
 - **Unmapped Spec Requirements**: 3
 - **Implementation Reqs Missing Spec Links**: 2
@@ -423,7 +423,7 @@ These spec-derived requirements should have `:satisfies:` links:
 | feat_req_someipsd_1113 | REQ_SD_293 |
 | feat_req_someipsd_1114 | REQ_SD_293 |
 | feat_req_someipsd_1134 | REQ_SD_354 |
-| feat_req_someipsd_1135 | REQ_SD_123 |
+| feat_req_someipsd_1135 | REQ_SD_357 |
 | feat_req_someipsd_1136 | REQ_SD_354 |
 | feat_req_someipsd_1137 | REQ_SD_354 |
 | feat_req_someipsd_1140 | REQ_SD_341 |

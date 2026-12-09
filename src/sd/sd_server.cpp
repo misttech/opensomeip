@@ -668,12 +668,17 @@ private:
                            bool via_multicast) {
         platform::String<> sd_address;
         uint16_t sd_port = 0;
-        const transport::Endpoint reply_to = message.ipv4_sd_endpoint(sd_address, sd_port)
-            ? transport::Endpoint(sd_address, sd_port)
-            : sender;
+        const transport::Endpoint reply_to =
+            message.ipv4_sd_endpoint(sd_address, sd_port) &&
+                    sd_address_in_configured_subnet(config_, sd_address)
+                ? transport::Endpoint(sd_address, sd_port)
+                : sender;
 
         for (const auto& entry_var : message.get_entries()) {
             const SdEntry* entry = get_entry_ptr(entry_var);
+            if (message.entry_references_endpoint_outside_subnet(*entry, config_)) {
+                continue;
+            }
             switch (entry->get_type()) {
                 case EntryType::FIND_SERVICE:
                     if (const auto* se = std::get_if<ServiceEntry>(&entry_var)) {

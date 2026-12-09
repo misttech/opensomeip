@@ -1611,18 +1611,17 @@ SD Option Handling
 
 .. requirement:: IPv6 SD Endpoint Option
    :id: REQ_SD_123
-   :satisfies: feat_req_someipsd_1135
-   :status: implemented
+   :status: draft
    :priority: medium
    :category: happy_path
-   :verification: Unit test: Serialize IPv4MulticastOption with group 239.0.0.1:30490, deserialize, verify address and port.
+   :verification: Type 0x26 is not decoded. The topological check is REQ_SD_357, not this requirement.
 
    The software shall support the IPv6 SD Endpoint Option (Type 0x26)
    for specifying the SD communication endpoint.
 
-   **Rationale**: Multicast options specify the group address for multicast event delivery.
+   **Rationale**: Type 0x26 names the sender's SD socket. It is not the subnet check.
 
-   **Code Location**: ``src/sd/sd_message.cpp`` (IPv4MulticastOption::serialize/deserialize)
+   **Code Location**: ``src/sd/sd_message.cpp``
 
 .. requirement:: Option Run Referencing
    :id: REQ_SD_124
@@ -3105,6 +3104,23 @@ SD Advanced Features
    **Rationale**: SD timing parameters control the behavior of all SD protocol phases.
 
    **Code Location**: ``include/sd/sd_types.h`` (SdConfig), ``src/sd/sd_server.cpp``
+
+.. requirement:: SD Endpoint Subnet Check
+   :id: REQ_SD_357
+   :satisfies: feat_req_someipsd_1135
+   :status: implemented
+   :priority: medium
+   :category: happy_path
+   :verification: Unit test: with prefix 0 every address is accepted. With 192.0.2.20/24 an in-subnet endpoint is installed and an off-subnet endpoint is not. One message with both entries keeps the in-subnet service. A Subscribe that references an off-subnet endpoint does not create a subscription. An in-subnet IPv4 SD endpoint still replaces the datagram source; an off-subnet one does not. Covered by SdSubnetCheck and SdSubnetCheckAcceptsInSubnetSdEndpoint.
+
+   The software shall ignore Endpoint and SD Endpoint addresses that are
+   outside the configured SD subnet, and shall ignore entries that
+   reference those options. The subnet is an IPv4 address and a prefix
+   length on the SD configuration. Prefix 0 leaves the check off.
+
+   **Rationale**: Peers outside the SD subnet are not reachable for this service discovery instance.
+
+   **Code Location**: ``src/sd/sd_message.cpp`` (sd_address_in_configured_subnet), ``src/sd/sd_client.cpp``, ``src/sd/sd_server.cpp``
 
 
 .. requirement:: Error - SD Message Too Short
