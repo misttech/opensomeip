@@ -1,0 +1,13 @@
+# Copyright 2026 Mist Tecnologia LTDA. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "opensomeip-common"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Port of OpenSOME/IP src/common: the Result codes"
+
+[lib]
+name = "opensomeip_common"

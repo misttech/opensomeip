@@ -1,0 +1,19 @@
+# Copyright 2026 Mist Tecnologia LTDA. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "opensomeip-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Port of OpenSOME/IP include/platform: threads, locks and byte order behind one interface"
+
+[lib]
+name = "opensomeip_platform"
+
+[features]
+default = ["host"]
+# The backend for a hosted operating system, over the Rust standard library: the
+# counterpart of include/platform/posix and include/platform/host.
+host = []
