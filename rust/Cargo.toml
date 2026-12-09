@@ -5,7 +5,7 @@
 # README.md and PORTING.md.
 [workspace]
 resolver = "3"
-members = ["common", "platform", "someip", "serialization", "core", "e2e"]
+members = ["common", "platform", "someip", "serialization", "core", "e2e", "tp"]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,6 +22,7 @@ opensomeip-someip = { path = "someip", default-features = false }
 opensomeip-serialization = { path = "serialization" }
 opensomeip-core = { path = "core", default-features = false }
 opensomeip-e2e = { path = "e2e", default-features = false }
+opensomeip-tp = { path = "tp", default-features = false }
 
 # The C++ build does not unwind across the C API (docs/safety/FFI_C_API.md); neither does
 # this one.
