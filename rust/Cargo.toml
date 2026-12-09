@@ -5,7 +5,7 @@
 # README.md and PORTING.md.
 [workspace]
 resolver = "3"
-members = ["common", "platform"]
+members = ["common", "platform", "someip"]
 
 [workspace.package]
 version = "0.1.0"
@@ -16,6 +16,7 @@ publish = false
 [workspace.dependencies]
 opensomeip-common = { path = "common" }
 opensomeip-platform = { path = "platform" }
+opensomeip-someip = { path = "someip" }
 
 # The C++ build does not unwind across the C API (docs/safety/FFI_C_API.md); neither does
 # this one.
