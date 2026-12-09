@@ -9,6 +9,8 @@
 //!   that owns what it guards.
 //! - [`byteorder`]: host to network byte order, as `platform/byteorder.h`.
 //! - [`buffer_pool`]: `ByteBuffer`, as `platform/buffer_pool.h` with the dynamic backend.
+//! - [`containers`]: `Vector` and `String`, as `platform/containers.h` with the dynamic
+//!   backend.
 //! - [`time`]: the steady clock the C++ takes from `<chrono>`.
 //!
 //! The C++ selects a backend by include path. Here a cargo feature does: `host` is the
@@ -25,6 +27,7 @@ extern crate std;
 
 pub mod buffer_pool;
 pub mod byteorder;
+pub mod containers;
 #[cfg(feature = "host")]
 mod host;
 // Threads and time need a backend; without one the crate is byte order and buffers.

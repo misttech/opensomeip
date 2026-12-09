@@ -6,11 +6,13 @@ A port of the C++ stack in this repository to Rust: one crate per module under
 | Crate | Ported from | What it holds |
 |---|---|---|
 | `opensomeip-common` | `src/common`, `include/common` | The `Result` codes and their names. |
-| `opensomeip-platform` | `include/platform`, `src/platform` | `Mutex`, `ScopedLock`, `ConditionVariable`, `Thread`, `this_thread`, byte order, `ByteBuffer`, the steady clock, and `Locked`, a lock that owns what it guards. One backend so far: `host`, over the Rust standard library. |
+| `opensomeip-platform` | `include/platform`, `src/platform` | `Mutex`, `ScopedLock`, `ConditionVariable`, `Thread`, `this_thread`, byte order, `ByteBuffer`, `Vector`, `String`, the steady clock, and `Locked`, a lock that owns what it guards. One backend so far: `host`, over the Rust standard library. |
 | `opensomeip-someip` | `src/someip`, `include/someip`, and the E2E header and layout of `include/e2e` | `MessageId`, `RequestId`, `MessageType`, `ReturnCode`, the `Message` with its wire format and validation, `PayloadView`, and the E2E header a message carries. |
+| `opensomeip-serialization` | `src/serialization`, `include/serialization` | `Serializer`, `Deserializer` and `DeserializationResult` for the SOME/IP data types: integers, floats, booleans, strings and arrays, big-endian. |
+| `opensomeip-core` | `src/core`, `include/core` | `SessionManager` and `Session`. |
 
-The other modules follow in dependency order: `serialization`, `core`, `e2e`,
-`tp`, `transport`, `sd`, `rpc`, `events`, and the C API.
+The other modules follow in dependency order: `e2e`, `tp`, `transport`, `sd`,
+`rpc`, `events`, and the C API.
 
 ## Building and testing
 
