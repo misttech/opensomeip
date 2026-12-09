@@ -7,8 +7,23 @@ name = "opensomeip-common"
 version = "0.1.0"
 
 [[package]]
+name = "opensomeip-core"
+version = "0.1.0"
+dependencies = [
+ "opensomeip-platform",
+]
+
+[[package]]
 name = "opensomeip-platform"
 version = "0.1.0"
+
+[[package]]
+name = "opensomeip-serialization"
+version = "0.1.0"
+dependencies = [
+ "opensomeip-common",
+ "opensomeip-platform",
+]
 
 [[package]]
 name = "opensomeip-someip"

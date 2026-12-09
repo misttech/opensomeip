@@ -1,0 +1,17 @@
+# Copyright 2026 Mist Tecnologia LTDA. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "opensomeip-serialization"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Port of OpenSOME/IP src/serialization: the Serializer and Deserializer of SOME/IP data types"
+
+[lib]
+name = "opensomeip_serialization"
+
+[dependencies]
+opensomeip-common.workspace = true
+opensomeip-platform.workspace = true
