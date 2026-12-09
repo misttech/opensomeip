@@ -8,8 +8,9 @@
    `ScopedLock` keep their names, so a reader can search for either. Methods
    take Rust's snake case, which the C++ already uses.
 3. **`Result` is the C++ `Result`.** Operations return the status code, as the
-   C++ and the C API do, not `core::result::Result`. A module that needs the
-   standard type spells it `core::result::Result`.
+   C++ and the C API do, not `core::result::Result`. A function that hands a
+   value back through an out-parameter in C++ returns
+   `core::result::Result<T, Result>` instead, spelled in full.
 4. **Memory as the dynamic backend has it.** The C++ this port follows is the
    build with `include/platform/dynamic`: messages behind shared pointers,
    payloads in vectors. The port uses `alloc` the same way, and allocates where
@@ -38,6 +39,20 @@
 11. **Keep the comments and the requirement tags.** The `@implements REQ_…`
     tags of the C++ move to the item's documentation as `Implements REQ_…`,
     and test-case tags to the test's.
-12. **Headers.** Every file starts with the Mist copyright and SPDX lines. A
+12. **What C++ has and Rust does not.**
+    - Overloads: `to_string(MessageType)` and `to_string(ReturnCode)` become
+      `as_str` and `Display` on each type; `deserialize(vector)` and
+      `deserialize(pointer, size)` become one function over a slice.
+    - A code read from the wire: `MessageType` and `ReturnCode` hold any byte,
+      as the C++ enums do after a cast, so they are one-byte structs with
+      named constants, not Rust enums.
+    - A null pointer: a slice has none, so checks and tests for one drop out.
+    - A moved-from object: a Rust move leaves nothing to inspect. Where the
+      C++ defines the state left behind, a method does the same
+      (`Message::take`).
+    - A cycle between modules: `someip` and `e2e` include each other. The
+      E2E header and layout a `Message` holds live in `opensomeip-someip`, and
+      `opensomeip-e2e` gives them their C++ names again.
+13. **Headers.** Every file starts with the Mist copyright and SPDX lines. A
     file ported from C++ names the files it came from and their copyright
     holder under them.

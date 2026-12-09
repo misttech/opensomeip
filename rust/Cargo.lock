@@ -9,3 +9,11 @@ version = "0.1.0"
 [[package]]
 name = "opensomeip-platform"
 version = "0.1.0"
+
+[[package]]
+name = "opensomeip-someip"
+version = "0.1.0"
+dependencies = [
+ "opensomeip-common",
+ "opensomeip-platform",
+]
