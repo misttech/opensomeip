@@ -12,6 +12,11 @@ description = "Port of OpenSOME/IP src/someip: the message types, the Message an
 [lib]
 name = "opensomeip_someip"
 
+[features]
+default = ["host"]
+# The backend for a hosted operating system.
+host = ["opensomeip-platform/host"]
+
 [dependencies]
 opensomeip-common.workspace = true
 opensomeip-platform.workspace = true

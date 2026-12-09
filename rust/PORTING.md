@@ -46,6 +46,11 @@
     - A code read from the wire: `MessageType` and `ReturnCode` hold any byte,
       as the C++ enums do after a cast, so they are one-byte structs with
       named constants, not Rust enums.
+    - A string of any bytes: `std::string` is not checked to be UTF-8, and the
+      C++ copies one from the wire as it is. `platform::containers::String` is
+      therefore bytes (`Vec<u8>`), and functions take `&[u8]`.
+    - A template over a closed set of types: `serialize_array<T>` becomes a
+      function over a trait (`Element`) implemented for exactly those types.
     - A null pointer: a slice has none, so checks and tests for one drop out.
     - A moved-from object: a Rust move leaves nothing to inspect. Where the
       C++ defines the state left behind, a method does the same
