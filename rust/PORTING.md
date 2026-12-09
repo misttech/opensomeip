@@ -51,6 +51,11 @@
       therefore bytes (`Vec<u8>`), and functions take `&[u8]`.
     - A template over a closed set of types: `serialize_array<T>` becomes a
       function over a trait (`Element`) implemented for exactly those types.
+    - A raw pointer handed out from under a lock: the profile registry gives a
+      shared pointer (`Arc`) instead, so a profile lives until its last user
+      lets go.
+    - A virtual interface: a trait. One shared between threads takes `&self`
+      and keeps its state behind its own locks, as the C++ class does.
     - A null pointer: a slice has none, so checks and tests for one drop out.
     - A moved-from object: a Rust move leaves nothing to inspect. Where the
       C++ defines the state left behind, a method does the same

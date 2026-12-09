@@ -10,9 +10,10 @@ A port of the C++ stack in this repository to Rust: one crate per module under
 | `opensomeip-someip` | `src/someip`, `include/someip`, and the E2E header and layout of `include/e2e` | `MessageId`, `RequestId`, `MessageType`, `ReturnCode`, the `Message` with its wire format and validation, `PayloadView`, and the E2E header a message carries. |
 | `opensomeip-serialization` | `src/serialization`, `include/serialization` | `Serializer`, `Deserializer` and `DeserializationResult` for the SOME/IP data types: integers, floats, booleans, strings and arrays, big-endian. |
 | `opensomeip-core` | `src/core`, `include/core` | `SessionManager` and `Session`. |
+| `opensomeip-e2e` | `src/e2e`, `include/e2e` | End-to-End protection: `E2EConfig`, the CRCs, the `E2EProfile` interface and its registry, the basic profile, `E2EProtection`, and the receive policy table. |
 
-The other modules follow in dependency order: `e2e`, `tp`, `transport`, `sd`,
-`rpc`, `events`, and the C API.
+The other modules follow in dependency order: `tp`, `transport`, `sd`, `rpc`,
+`events`, and the C API.
 
 ## Building and testing
 

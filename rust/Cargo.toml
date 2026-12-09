@@ -5,7 +5,7 @@
 # README.md and PORTING.md.
 [workspace]
 resolver = "3"
-members = ["common", "platform", "someip", "serialization", "core"]
+members = ["common", "platform", "someip", "serialization", "core", "e2e"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,11 +15,13 @@ publish = false
 
 [workspace.dependencies]
 opensomeip-common = { path = "common" }
-# A crate that needs threads or the clock turns a backend on through its own `host` feature.
+# No backend is on by default here: a crate that needs threads or the clock has a `host`
+# feature that turns one on in what it depends on.
 opensomeip-platform = { path = "platform", default-features = false }
-opensomeip-someip = { path = "someip" }
+opensomeip-someip = { path = "someip", default-features = false }
 opensomeip-serialization = { path = "serialization" }
-opensomeip-core = { path = "core" }
+opensomeip-core = { path = "core", default-features = false }
+opensomeip-e2e = { path = "e2e", default-features = false }
 
 # The C++ build does not unwind across the C API (docs/safety/FFI_C_API.md); neither does
 # this one.
