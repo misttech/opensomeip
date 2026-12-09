@@ -1,0 +1,28 @@
+// Copyright 2026 Mist Tecnologia LTDA. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Port of OpenSOME/IP's `include/platform`: what the stack needs from the system it
+//! runs on, behind one interface.
+//!
+//! - [`thread`]: `Mutex`, `ScopedLock`, `ConditionVariable`, `Thread` and
+//!   `this_thread`, as `platform/thread.h` gives them, and [`thread::Locked`], the lock
+//!   that owns what it guards.
+//! - [`byteorder`]: host to network byte order, as `platform/byteorder.h`.
+//!
+//! The C++ selects a backend by include path. Here a cargo feature does: `host` is the
+//! backend over the Rust standard library, the counterpart of `platform/posix` and
+//! `platform/host`.
+
+#![no_std]
+#![deny(unsafe_op_in_unsafe_fn)]
+#![warn(missing_docs)]
+
+#[cfg(feature = "host")]
+extern crate std;
+
+pub mod byteorder;
+#[cfg(feature = "host")]
+mod host;
+// Threads need a backend; without one the crate is byte order alone.
+#[cfg(feature = "host")]
+pub mod thread;
