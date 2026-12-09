@@ -1,0 +1,38 @@
+# OpenSOME/IP in Rust
+
+A port of the C++ stack in this repository to Rust: one crate per module under
+`src/` and `include/`, with the same behavior, checked against the C++.
+
+| Crate | Ported from | What it holds |
+|---|---|---|
+| `opensomeip-common` | `src/common`, `include/common` | The `Result` codes and their names. |
+| `opensomeip-platform` | `include/platform`, `src/platform` | `Mutex`, `ScopedLock`, `ConditionVariable`, `Thread`, `this_thread`, byte order, and `Locked`, a lock that owns what it guards. One backend so far: `host`, over the Rust standard library. |
+
+The other modules follow in dependency order: `someip`, `serialization`, `core`,
+`e2e`, `tp`, `transport`, `sd`, `rpc`, `events`, and the C API.
+
+## Building and testing
+
+```sh
+cd rust
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --check
+cargo build --workspace --no-default-features --target thumbv7em-none-eabihf
+```
+
+The last command builds what needs no operating system for a Cortex-M4/M7
+with an FPU.
+
+## How it is checked
+
+- **Tests.** Each C++ test that applies has a Rust test with the same name in
+  the module it tests. `PORTING.md` says which do not apply and why.
+- **The C API.** The port will export the functions of
+  `include/capi/opensomeip.h`, so `tests/capi` runs against it unchanged.
+- **On a board.** The Zephyr samples are run in C++ and in Rust on a
+  simulated NUCLEO-H743ZI, and the Ethernet frames and console output of the
+  two are compared.
+
+`PORTING.md` holds the rules a port follows, and `UNSAFE.md` lists every use of
+`unsafe` with its reason.
