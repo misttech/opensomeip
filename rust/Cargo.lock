@@ -41,3 +41,12 @@ dependencies = [
  "opensomeip-common",
  "opensomeip-platform",
 ]
+
+[[package]]
+name = "opensomeip-tp"
+version = "0.1.0"
+dependencies = [
+ "opensomeip-common",
+ "opensomeip-platform",
+ "opensomeip-someip",
+]

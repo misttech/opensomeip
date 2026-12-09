@@ -11,3 +11,4 @@ the reason it is needed. A change that adds one adds it here.
 | `opensomeip-serialization` | 0 | |
 | `opensomeip-core` | 0 | |
 | `opensomeip-e2e` | 0 | |
+| `opensomeip-tp` | 0 | |
