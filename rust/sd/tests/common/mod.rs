@@ -221,7 +221,10 @@ pub fn sd_someip_message(session_id: u16) -> Message {
 }
 
 // The C++ fixture `SdIntegrationTest` of tests/test_sd.cpp.
-pub const TEST_PORT_BASE: u16 = 40000;
+// The C++ fixture counts from 40000. That is inside Linux's ephemeral range (32768 to
+// 60999), so the system now and then gives one of these ports to another socket first
+// and a bind fails. The cases do not depend on the value.
+pub const TEST_PORT_BASE: u16 = 20000;
 pub static PORT_COUNTER: AtomicU16 = AtomicU16::new(0);
 
 pub fn get_unique_port() -> u16 {
