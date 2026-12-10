@@ -12,6 +12,7 @@
 
 extern crate alloc;
 
+use core::ffi::{CStr, c_char};
 use core::time::Duration;
 
 use opensomeip_common::Result;
@@ -25,6 +26,13 @@ const SERVICE_ID: u16 = 0x1000;
 const METHOD_HELLO: u16 = 0x0001;
 const SERVER_PORT: u16 = 30490;
 const TIMEOUT_MS: u64 = 3000;
+
+unsafe extern "C" {
+    /// `CONFIG_SOMEIP_SAMPLE_SERVER_ADDR`, from `config.c`.
+    fn sample_server_addr() -> *const c_char;
+    /// `CONFIG_SOMEIP_SAMPLE_CLIENT_PORT`, from `config.c`.
+    fn sample_client_port() -> u16;
+}
 
 fn send_and_receive(
     transport: &UdpTransport,
@@ -69,7 +77,8 @@ fn send_and_receive(
 pub extern "C" fn rust_main() -> i32 {
     print!("=== SOME/IP Client (Zephyr native_sim) ===\n");
 
-    let client_ep = Endpoint::new(b"0.0.0.0", 0);
+    // SAFETY: the function takes nothing and returns a constant.
+    let client_ep = Endpoint::new(b"0.0.0.0", unsafe { sample_client_port() });
     let Ok(transport) = UdpTransport::new(&client_ep, &UdpTransportConfig::default()) else {
         return 1;
     };
@@ -82,7 +91,9 @@ pub extern "C" fn rust_main() -> i32 {
     let bound = transport.get_local_endpoint();
     print!("[client] Bound to port {}\n", bound.get_port());
 
-    let server = Endpoint::new(b"127.0.0.1", SERVER_PORT);
+    // SAFETY: the function returns a string constant of the application's.
+    let server_addr = unsafe { CStr::from_ptr(sample_server_addr()) };
+    let server = Endpoint::new(server_addr.to_bytes(), SERVER_PORT);
 
     let messages: [&[u8]; 3] = [b"Hello from Zephyr!", b"SOME/IP on RTOS works", b"Goodbye"];
 

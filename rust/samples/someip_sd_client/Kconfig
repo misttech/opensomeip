@@ -1,0 +1,12 @@
+# Copyright 2026 Mist Tecnologia LTDA. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+config SOMEIP_SAMPLE_UNICAST_ADDR
+	string "IPv4 address of this node"
+	default "127.0.0.1"
+	help
+	  The address Service Discovery sends from and joins the SD multicast
+	  group on. The default is the loopback address, for native_sim. On a
+	  board, set it to the address of the board's interface.
+
+source "Kconfig.zephyr"

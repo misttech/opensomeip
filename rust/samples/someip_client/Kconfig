@@ -1,0 +1,20 @@
+# Copyright 2026 Mist Tecnologia LTDA. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+config SOMEIP_SAMPLE_SERVER_ADDR
+	string "IPv4 address of the SOME/IP server"
+	default "127.0.0.1"
+	help
+	  Where the client sends its requests. The default is the loopback
+	  address, for native_sim with the server in the same process. On a
+	  board, set it to the server's address.
+
+config SOMEIP_SAMPLE_CLIENT_PORT
+	int "UDP port the client sends from"
+	default 0
+	range 0 65535
+	help
+	  0 lets the system choose a port, which is what the sample has always
+	  done. A fixed port lets a peer that cannot learn the port know it.
+
+source "Kconfig.zephyr"

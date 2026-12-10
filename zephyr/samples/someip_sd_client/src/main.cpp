@@ -82,6 +82,7 @@ int main() {
     SdConfig cfg;
     cfg.multicast_address = "239.255.255.251";
     cfg.multicast_port    = 30490;
+    cfg.unicast_address   = CONFIG_SOMEIP_SAMPLE_UNICAST_ADDR;
 
     SdClient sd(cfg);
     if (!sd.initialize()) {

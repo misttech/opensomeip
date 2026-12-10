@@ -9,3 +9,4 @@ project(someip_sd_client_rust)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/rust_app.cmake)
 opensomeip_rust_application()
+target_sources(app PRIVATE src/config.c)
