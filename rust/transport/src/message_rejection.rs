@@ -103,3 +103,6 @@ pub fn fill_rejection_ids_from_message(
         info.request_id = msg.get_request_id();
     }
 }
+
+/// What a facade calls with a structural rejection of an incoming message.
+pub type MessageRejectionHandler = alloc::sync::Arc<dyn Fn(&MessageRejectionInfo) + Send + Sync>;
