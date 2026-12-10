@@ -41,7 +41,7 @@ pub use endpoint::{
 pub use event_driven_tcp_transport::{EventDrivenTcpTransport, EventDrivenTcpTransportConfig};
 pub use event_driven_udp_transport::{EventDrivenUdpTransport, EventDrivenUdpTransportConfig};
 pub use message_rejection::{
-    MessageRejectionInfo, MessageRejectionStage, fill_rejection_ids,
+    MessageRejectionHandler, MessageRejectionInfo, MessageRejectionStage, fill_rejection_ids,
     fill_rejection_ids_from_message,
 };
 pub use multicast_transport::IMulticastTransport;

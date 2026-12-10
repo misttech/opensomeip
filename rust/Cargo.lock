@@ -3,6 +3,22 @@
 version = 4
 
 [[package]]
+name = "opensomeip-capi"
+version = "0.1.0"
+dependencies = [
+ "opensomeip-common",
+ "opensomeip-e2e",
+ "opensomeip-events",
+ "opensomeip-platform",
+ "opensomeip-rpc",
+ "opensomeip-sd",
+ "opensomeip-serialization",
+ "opensomeip-someip",
+ "opensomeip-tp",
+ "opensomeip-transport",
+]
+
+[[package]]
 name = "opensomeip-common"
 version = "0.1.0"
 
@@ -23,8 +39,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "opensomeip-events"
+version = "0.1.0"
+dependencies = [
+ "opensomeip-common",
+ "opensomeip-platform",
+ "opensomeip-someip",
+ "opensomeip-transport",
+]
+
+[[package]]
 name = "opensomeip-platform"
 version = "0.1.0"
+
+[[package]]
+name = "opensomeip-rpc"
+version = "0.1.0"
+dependencies = [
+ "opensomeip-common",
+ "opensomeip-core",
+ "opensomeip-platform",
+ "opensomeip-someip",
+ "opensomeip-transport",
+]
+
+[[package]]
+name = "opensomeip-sd"
+version = "0.1.0"
+dependencies = [
+ "opensomeip-common",
+ "opensomeip-platform",
+ "opensomeip-someip",
+ "opensomeip-transport",
+]
 
 [[package]]
 name = "opensomeip-serialization"

@@ -42,3 +42,55 @@ pub fn inet_ntop(addr: u32) -> alloc::vec::Vec<u8> {
     }
     text
 }
+
+/// The address strict dotted-decimal text names, in network byte order, or `None`:
+/// `inet_pton(AF_INET, ...)`. It takes four decimal numbers up to 255, with no leading
+/// zeros and nothing else, where `inet_addr` takes more forms.
+pub fn inet_pton(text: &[u8]) -> Option<u32> {
+    let mut octets = [0_u8; 4];
+    let mut parts = text.split(|c| *c == b'.');
+    for octet in &mut octets {
+        let part = parts.next()?;
+        if part.is_empty() || part.len() > 3 || !part.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        if part.len() > 1 && part[0] == b'0' {
+            return None;
+        }
+        let value = part.iter().fold(0_u32, |value, digit| value * 10 + u32::from(digit - b'0'));
+        *octet = u8::try_from(value).ok()?;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(u32::from_ne_bytes(octets))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inet_pton_takes_strict_dotted_decimal_only() {
+        assert_eq!(inet_pton(b"192.168.1.100").map(u32::to_ne_bytes), Some([192, 168, 1, 100]));
+        assert_eq!(inet_pton(b"0.0.0.0"), Some(0));
+        assert_eq!(inet_pton(b"255.255.255.255"), Some(0xFFFF_FFFF));
+        for text in [
+            &b""[..],
+            b"1.2.3",
+            b"1.2.3.4.5",
+            b"1.2.3.",
+            b".1.2.3",
+            b"1..2.3",
+            b"256.1.1.1",
+            b"01.2.3.4",
+            b"1.2.3.4 ",
+            b"a.b.c.d",
+            b"1.2.3.0x4",
+            b"1234.1.1.1",
+        ] {
+            assert_eq!(inet_pton(text), None, "{:?}", core::str::from_utf8(text));
+        }
+        assert_eq!(inet_ntop(inet_pton(b"10.0.2.15").unwrap()), b"10.0.2.15");
+    }
+}

@@ -11,6 +11,8 @@
 //! - [`buffer_pool`]: `ByteBuffer`, as `platform/buffer_pool.h` with the dynamic backend.
 //! - [`containers`]: `Vector` and `String`, as `platform/containers.h` with the dynamic
 //!   backend.
+//! - [`console`]: the program's standard output, which the C++ writes with `std::cout` and
+//!   `printf`.
 //! - [`net`]: sockets, as `platform/net.h`.
 //! - [`time`]: the steady clock the C++ takes from `<chrono>`.
 //!
@@ -28,6 +30,8 @@ extern crate std;
 
 pub mod buffer_pool;
 pub mod byteorder;
+#[cfg(feature = "host")]
+pub mod console;
 pub mod containers;
 #[cfg(feature = "host")]
 mod host;
