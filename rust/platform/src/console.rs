@@ -5,4 +5,4 @@
 //! samples print with `printf`; a backend provides the same output here, since `core`
 //! has none.
 
-pub use crate::host::console::write;
+pub use crate::backend::console::write;

@@ -1,0 +1,32 @@
+# Copyright 2026 Mist Tecnologia LTDA. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# The Rust twins of zephyr/samples: Zephyr applications, built for a bare-metal target
+# by cmake/rust_app.cmake. They are a workspace of their own because they do not build
+# for a host: each is a static library with the panic handler and allocator of `rt`.
+[workspace]
+resolver = "3"
+members = ["rt", "someip_echo", "someip_server", "someip_client", "someip_sd_client"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+opensomeip-samples-rt = { path = "rt" }
+opensomeip-common = { path = "../common" }
+opensomeip-platform = { path = "../platform", default-features = false, features = ["zephyr"] }
+opensomeip-someip = { path = "../someip", default-features = false, features = ["zephyr"] }
+opensomeip-transport = { path = "../transport", default-features = false, features = ["zephyr"] }
+opensomeip-sd = { path = "../sd", default-features = false, features = ["zephyr"] }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+debug = true
+codegen-units = 1

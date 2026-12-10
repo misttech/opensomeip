@@ -6,6 +6,8 @@
 [workspace]
 resolver = "3"
 members = ["common", "platform", "someip", "serialization", "core", "e2e", "tp", "transport", "sd", "rpc", "events", "capi"]
+# The Zephyr samples are a workspace of their own: they build for a board only.
+exclude = ["samples"]
 
 [workspace.package]
 version = "0.1.0"

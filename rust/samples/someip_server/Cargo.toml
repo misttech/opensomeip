@@ -1,0 +1,21 @@
+# Copyright 2026 Mist Tecnologia LTDA. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "someip-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Rust twin of zephyr/samples/someip_server"
+
+[lib]
+name = "rustapp"
+crate-type = ["staticlib"]
+
+[dependencies]
+opensomeip-samples-rt.workspace = true
+opensomeip-common.workspace = true
+opensomeip-platform.workspace = true
+opensomeip-someip.workspace = true
+opensomeip-transport.workspace = true

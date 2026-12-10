@@ -18,7 +18,9 @@
 //!
 //! The C++ selects a backend by include path. Here a cargo feature does: `host` is the
 //! backend over the Rust standard library, the counterpart of `platform/posix` and
-//! `platform/host`.
+//! `platform/host`. `zephyr` is the backend over Zephyr's kernel and sockets, the
+//! counterpart of `platform/zephyr`; the application compiles its C shim,
+//! `zephyr/someip_shim.c`.
 
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -28,18 +30,27 @@ extern crate alloc;
 #[cfg(feature = "host")]
 extern crate std;
 
+#[cfg(all(feature = "host", feature = "zephyr"))]
+compile_error!("opensomeip-platform: `host` and `zephyr` are two backends; enable one");
+
 pub mod buffer_pool;
 pub mod byteorder;
-#[cfg(feature = "host")]
+#[cfg(any(feature = "host", feature = "zephyr"))]
 pub mod console;
 pub mod containers;
 #[cfg(feature = "host")]
 mod host;
+#[cfg(feature = "host")]
+use host as backend;
+#[cfg(feature = "zephyr")]
+mod zephyr;
+#[cfg(all(feature = "zephyr", not(feature = "host")))]
+use zephyr as backend;
 // Sockets, threads and time need a backend; without one the crate is byte order and
 // buffers.
-#[cfg(feature = "host")]
+#[cfg(any(feature = "host", feature = "zephyr"))]
 pub mod net;
-#[cfg(feature = "host")]
+#[cfg(any(feature = "host", feature = "zephyr"))]
 pub mod thread;
-#[cfg(feature = "host")]
+#[cfg(any(feature = "host", feature = "zephyr"))]
 pub mod time;
