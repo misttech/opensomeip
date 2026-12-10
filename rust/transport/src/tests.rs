@@ -4,6 +4,9 @@
 extern crate std;
 
 mod endpoint;
+mod event_driven_tcp_transport;
+mod event_driven_udp_transport;
+mod service_demux;
 mod tcp_transport;
 mod udp_transport;
 
