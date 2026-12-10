@@ -6,10 +6,10 @@
 // The cases of tests/test_sd.cpp that construct an SdClient or an SdServer. The cases
 // for the message codec and the SD types are in sd_message.rs.
 //
-// Left out, because the events module is not ported yet:
-// - SdIntegrationTest.EventPublisherStopsEventsAfterTTLExpiry
-// - SdIntegrationTest.ExplicitInitialDataControlsFieldDelivery (with its helpers
-//   build_flagged_subscribe and count_field_notifications)
+// SdIntegrationTest.EventPublisherStopsEventsAfterTTLExpiry and
+// SdIntegrationTest.ExplicitInitialDataControlsFieldDelivery, which use the events
+// module, are in sd_events.rs. The fixture and the helpers both files use are in
+// common/mod.rs.
 //
 // GoogleTest runs the cases one after another. The SdTest cases bind the SD port 30490,
 // and all of them join 239.255.255.251, so each case that opens a socket holds
@@ -22,12 +22,15 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use common::{MulticastFake, test_lock};
+use common::{
+    DEFAULT_RECEIVE, MulticastFake, create_test_config, get_unique_port, loopback, ms,
+    nonblocking_config, receive_sd_ack, sd_someip_message, skip, test_lock, udp_transport,
+};
 use opensomeip_common::Result;
 use opensomeip_platform::net;
 use opensomeip_sd::{
@@ -36,25 +39,10 @@ use opensomeip_sd::{
     SdEntryStorage, SdMessage, SdOptionStorage, SdServer, SdSessionState, ServiceAvailableCallback,
     ServiceEntry, ServiceInstance, SubscriptionState,
 };
-use opensomeip_someip::{
-    Message, MessageId, MessageType, RequestId, ReturnCode, SOMEIP_SD_CLIENT_ID,
-    SOMEIP_SD_INTERFACE_VERSION, SOMEIP_SD_METHOD_ID,
-};
+use opensomeip_someip::{Message, RequestId, SOMEIP_SD_CLIENT_ID, SOMEIP_SD_INTERFACE_VERSION};
 use opensomeip_transport::{
     Endpoint, IMulticastTransport, ITransport, TransportProtocol, UdpTransport, UdpTransportConfig,
 };
-
-/// GTEST_SKIP: the case ends here without failing. The line says so on stderr.
-macro_rules! skip {
-    ($($arg:tt)*) => {{
-        eprintln!("SKIPPED: {}", format_args!($($arg)*));
-        return;
-    }};
-}
-
-fn ms(millis: u64) -> Duration {
-    Duration::from_millis(millis)
-}
 
 /// The C++ `for (int i = 0; i < tries && !done; ++i) { done = ...; if (!done) sleep }`,
 /// with its 20 ms sleep.
@@ -78,21 +66,6 @@ fn ignore_found() -> Option<FindServiceCallback> {
     Some(Arc::new(|_: &[ServiceInstance]| {}))
 }
 
-/// The C++ `transport::UdpTransport name(transport::Endpoint("0.0.0.0", port), cfg)`.
-fn udp_transport(port: u16, config: &UdpTransportConfig) -> UdpTransport {
-    match UdpTransport::new(&Endpoint::new(b"0.0.0.0", port), config) {
-        Ok(transport) => transport,
-        Err(error) => panic!("UdpTransport::new failed: {error:?}"),
-    }
-}
-
-/// The C++ config with only `blocking = false`.
-fn nonblocking_config() -> UdpTransportConfig {
-    let mut config = UdpTransportConfig::default();
-    config.blocking = false;
-    config
-}
-
 /// The C++ `sniff_cfg`: non-blocking, sharing the port, multicast on loopback.
 fn sniff_config() -> UdpTransportConfig {
     let mut config = UdpTransportConfig::default();
@@ -102,46 +75,9 @@ fn sniff_config() -> UdpTransportConfig {
     config
 }
 
-fn loopback(port: u16) -> Endpoint {
-    Endpoint::new(b"127.0.0.1", port)
-}
-
-fn sd_someip_message(session_id: u16) -> Message {
-    Message::with_ids(
-        MessageId::new(0xFFFF, SOMEIP_SD_METHOD_ID),
-        RequestId::new(SOMEIP_SD_CLIENT_ID, session_id),
-        MessageType::NOTIFICATION,
-        ReturnCode::E_OK,
-    )
-}
-
 // ============================================================================
 // SD Client/Server Integration Tests
 // ============================================================================
-
-// The C++ fixture `SdIntegrationTest`.
-const TEST_PORT_BASE: u16 = 40000;
-static PORT_COUNTER: AtomicU16 = AtomicU16::new(0);
-
-fn get_unique_port() -> u16 {
-    TEST_PORT_BASE + PORT_COUNTER.fetch_add(1, Ordering::SeqCst)
-}
-
-fn create_test_config(unicast_port: u16, multicast_port: u16) -> SdConfig {
-    let mut config = SdConfig::default();
-    config.unicast_address = b"127.0.0.1".to_vec();
-    config.unicast_port = unicast_port;
-    config.multicast_address = b"239.255.255.251".to_vec();
-    config.multicast_port = multicast_port;
-    config.initial_delay = ms(10);
-    config.initial_delay_min = ms(0);
-    config.initial_delay_max = ms(10);
-    config.has_initial_delay_override = true;
-    config.initial_delay_override_ms = 1;
-    config.repetition_base = ms(100);
-    config.cyclic_offer = ms(1000);
-    config
-}
 
 #[test]
 fn server_initialize_and_shutdown() {
@@ -890,52 +826,6 @@ fn build_subscribe_ack_nack_message(
     ttl: u32,
 ) -> Message {
     build_subscribe_ack_nack_message_with(service_id, instance_id, eventgroup_id, ttl, None, 0, 1)
-}
-
-/// The default timeout of `receive_sd_ack` and `receive_sd_message`.
-const DEFAULT_RECEIVE: Duration = Duration::from_millis(2000);
-
-/// Helper: receive one SOME/IP-SD message on a UDP socket and extract the first
-/// EventGroupEntry from it.
-///
-/// Returns the entry if a SubscribeEventgroup ACK/NACK entry was received: the C++
-/// `true` and its `out_entry`.
-fn receive_sd_ack(transport: &UdpTransport, timeout: Duration) -> Option<EventGroupEntry> {
-    let deadline = Instant::now() + timeout;
-
-    while Instant::now() < deadline {
-        let Some(msg) = transport.receive_message() else {
-            sleep(ms(10));
-            continue;
-        };
-
-        if msg.get_service_id() != 0xFFFF {
-            continue;
-        }
-
-        let mut sd_msg = SdMessage::new();
-        if !sd_msg.deserialize(msg.get_payload()) {
-            continue;
-        }
-
-        for entry_var in sd_msg.get_entries() {
-            let entry = entry_var.as_entry();
-            if entry.get_type() == EntryType::SUBSCRIBE_EVENTGROUP_ACK
-                && let Some(eg) = entry_var.as_event_group()
-            {
-                let mut out_entry = EventGroupEntry::default();
-                out_entry.set_service_id(eg.get_service_id());
-                out_entry.set_instance_id(eg.get_instance_id());
-                out_entry.set_eventgroup_id(eg.get_eventgroup_id());
-                out_entry.set_major_version(eg.get_major_version());
-                out_entry.set_ttl(eg.get_ttl());
-                out_entry.set_reserved_12bit(eg.get_reserved_12bit());
-                out_entry.set_counter(eg.get_counter());
-                return Some(out_entry);
-            }
-        }
-    }
-    None
 }
 
 fn receive_sd_message(transport: &UdpTransport, timeout: Duration) -> Option<SdMessage> {

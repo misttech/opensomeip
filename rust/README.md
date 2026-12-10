@@ -15,8 +15,9 @@ A port of the C++ stack in this repository to Rust: one crate per module under
 | `opensomeip-transport` | `src/transport`, `include/transport` | `Endpoint`, the `ITransport` and `ITransportListener` interfaces, `IMulticastTransport`, `MessageRejectionInfo`, `UdpTransport`, `TcpTransport`, `ServiceDemux`, the socket adapter interfaces with `EventDrivenUdpTransport` and `EventDrivenTcpTransport`, and `TransportSession`. |
 | `opensomeip-sd` | `src/sd`, `include/sd` | Service Discovery: `SdServer`, which offers services and answers finds and subscriptions, and `SdClient`, which finds services and subscribes to their event groups, over `ServiceInstance`, `SdConfig` and the timing of offers, `SdMessage` with its entries and options, `SdSessionState` (the session counters of one source address) and `MulticastMembership` (retrying a multicast join that failed). |
 | `opensomeip-rpc` | `src/rpc`, `include/rpc`, `src/common/callback_storage.h` | Method calls: `RpcClient` (synchronous and asynchronous calls, fire-and-forget requests) and `RpcServer` (method handlers, alone on a transport or beside other services on a `ServiceDemux`). |
+| `opensomeip-events` | `src/events`, `include/events` | Events and fields: `EventPublisher` (events, fields with getters and setters, subscriptions with a TTL, multicast above a threshold) and `EventSubscriber` (eventgroup subscriptions, and reading and writing fields). |
 
-Still to come: `events` and the C API.
+Still to come: the C API.
 
 ## Building and testing
 

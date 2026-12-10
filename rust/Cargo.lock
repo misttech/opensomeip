@@ -23,6 +23,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "opensomeip-events"
+version = "0.1.0"
+dependencies = [
+ "opensomeip-common",
+ "opensomeip-platform",
+ "opensomeip-someip",
+ "opensomeip-transport",
+]
+
+[[package]]
 name = "opensomeip-platform"
 version = "0.1.0"
 
@@ -42,6 +52,7 @@ name = "opensomeip-sd"
 version = "0.1.0"
 dependencies = [
  "opensomeip-common",
+ "opensomeip-events",
  "opensomeip-platform",
  "opensomeip-someip",
  "opensomeip-transport",
