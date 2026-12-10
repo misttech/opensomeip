@@ -6,15 +6,16 @@ A port of the C++ stack in this repository to Rust: one crate per module under
 | Crate | Ported from | What it holds |
 |---|---|---|
 | `opensomeip-common` | `src/common`, `include/common` | The `Result` codes and their names. |
-| `opensomeip-platform` | `include/platform`, `src/platform` | `Mutex`, `ScopedLock`, `ConditionVariable`, `Thread`, `this_thread`, byte order, `ByteBuffer`, `Vector`, `String`, the steady clock, and `Locked`, a lock that owns what it guards. One backend so far: `host`, over the Rust standard library. |
+| `opensomeip-platform` | `include/platform`, `src/platform` | `Mutex`, `ScopedLock`, `ConditionVariable`, `Thread`, `this_thread`, byte order, `ByteBuffer`, `Vector`, `String`, sockets, the steady clock, and `Locked`, a lock that owns what it guards. One backend so far: `host`, over the Rust standard library and, for sockets, the C library of a 64-bit Linux. |
 | `opensomeip-someip` | `src/someip`, `include/someip`, and the E2E header and layout of `include/e2e` | `MessageId`, `RequestId`, `MessageType`, `ReturnCode`, the `Message` with its wire format and validation, `PayloadView`, and the E2E header a message carries. |
 | `opensomeip-serialization` | `src/serialization`, `include/serialization` | `Serializer`, `Deserializer` and `DeserializationResult` for the SOME/IP data types: integers, floats, booleans, strings and arrays, big-endian. |
 | `opensomeip-core` | `src/core`, `include/core` | `SessionManager` and `Session`. |
 | `opensomeip-e2e` | `src/e2e`, `include/e2e` | End-to-End protection: `E2EConfig`, the CRCs, the `E2EProfile` interface and its registry, the basic profile, `E2EProtection`, and the receive policy table. |
 | `opensomeip-tp` | `src/tp`, `include/tp` | SOME/IP-TP: `TpSegmenter`, `TpReassembler` and `TpManager`, which carry a message too large for one UDP datagram as segments. |
+| `opensomeip-transport` | `src/transport`, `include/transport` | `Endpoint`, the `ITransport` and `ITransportListener` interfaces, `IMulticastTransport`, `MessageRejectionInfo`, and `UdpTransport`. |
 
-The other modules follow in dependency order: `transport`, `sd`, `rpc`, `events`,
-and the C API.
+Still to come: the TCP transport, the service demultiplexer and the event-driven
+transports of `transport`, then `sd`, `rpc`, `events`, and the C API.
 
 ## Building and testing
 
