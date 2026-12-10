@@ -3,6 +3,22 @@
 version = 4
 
 [[package]]
+name = "opensomeip-capi"
+version = "0.1.0"
+dependencies = [
+ "opensomeip-common",
+ "opensomeip-e2e",
+ "opensomeip-events",
+ "opensomeip-platform",
+ "opensomeip-rpc",
+ "opensomeip-sd",
+ "opensomeip-serialization",
+ "opensomeip-someip",
+ "opensomeip-tp",
+ "opensomeip-transport",
+]
+
+[[package]]
 name = "opensomeip-common"
 version = "0.1.0"
 

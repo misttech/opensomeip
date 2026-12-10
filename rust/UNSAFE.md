@@ -16,3 +16,4 @@ the reason it is needed. A change that adds one adds it here.
 | `opensomeip-sd` | 0 | |
 | `opensomeip-rpc` | 0 | |
 | `opensomeip-events` | 0 | |
+| `opensomeip-capi` | 126 | Every exported function but `opensomeip_capi_version` is an `unsafe extern "C" fn` (105): it takes pointers from C, and the header is its contract (the crate's `# Safety` section). 18 blocks: in the macros that turn a handle or value pointer into a reference (`arg!`, `arg_mut!`), a data pointer and a length into a slice (`bytes!`), and a handle back into its `Box` (`destroy!`); the copies into a caller's buffer (`copy_out` and its callers, `read_bytes`); and the calls of the caller's callbacks. `copy_out` is an `unsafe fn`. `UserData` has `unsafe impl Send` and `Sync`: the header requires a `user_data` usable from the library's threads. |
