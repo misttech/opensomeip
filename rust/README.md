@@ -12,10 +12,9 @@ A port of the C++ stack in this repository to Rust: one crate per module under
 | `opensomeip-core` | `src/core`, `include/core` | `SessionManager` and `Session`. |
 | `opensomeip-e2e` | `src/e2e`, `include/e2e` | End-to-End protection: `E2EConfig`, the CRCs, the `E2EProfile` interface and its registry, the basic profile, `E2EProtection`, and the receive policy table. |
 | `opensomeip-tp` | `src/tp`, `include/tp` | SOME/IP-TP: `TpSegmenter`, `TpReassembler` and `TpManager`, which carry a message too large for one UDP datagram as segments. |
-| `opensomeip-transport` | `src/transport`, `include/transport` | `Endpoint`, the `ITransport` and `ITransportListener` interfaces, `IMulticastTransport`, `MessageRejectionInfo`, `UdpTransport`, and `TcpTransport`. |
+| `opensomeip-transport` | `src/transport`, `include/transport` | `Endpoint`, the `ITransport` and `ITransportListener` interfaces, `IMulticastTransport`, `MessageRejectionInfo`, `UdpTransport`, `TcpTransport`, `ServiceDemux`, the socket adapter interfaces with `EventDrivenUdpTransport` and `EventDrivenTcpTransport`, and `TransportSession`. |
 
-Still to come: the service demultiplexer and the event-driven transports of
-`transport`, then `sd`, `rpc`, `events`, and the C API.
+Still to come: `sd`, `rpc`, `events`, and the C API.
 
 ## Building and testing
 
