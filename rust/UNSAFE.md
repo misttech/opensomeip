@@ -13,3 +13,4 @@ the reason it is needed. A change that adds one adds it here.
 | `opensomeip-e2e` | 0 | |
 | `opensomeip-tp` | 0 | |
 | `opensomeip-transport` | 0 | |
+| `opensomeip-sd` | 0 | |
