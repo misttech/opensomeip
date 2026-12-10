@@ -56,6 +56,13 @@
       lets go.
     - A virtual interface: a trait. One shared between threads takes `&self`
       and keeps its state behind its own locks, as the C++ class does.
+    - A raw pointer to a listener the caller keeps alive: the transport shares
+      the listener (`Arc`) and lets go of it when it is replaced or stops.
+    - An object whose own thread uses it: the state the thread needs is in an
+      inner part behind an `Arc`, and the outer object stops and joins the
+      thread when it is dropped, as the C++ destructor does.
+    - A constructor that throws: `new` returns `core::result::Result`, with the
+      `Result` code nearest the exception.
     - A null pointer: a slice has none, so checks and tests for one drop out.
     - A moved-from object: a Rust move leaves nothing to inspect. Where the
       C++ defines the state left behind, a method does the same
