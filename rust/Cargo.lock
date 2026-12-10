@@ -50,3 +50,14 @@ dependencies = [
  "opensomeip-platform",
  "opensomeip-someip",
 ]
+
+[[package]]
+name = "opensomeip-transport"
+version = "0.1.0"
+dependencies = [
+ "opensomeip-common",
+ "opensomeip-e2e",
+ "opensomeip-platform",
+ "opensomeip-someip",
+ "opensomeip-tp",
+]
