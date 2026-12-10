@@ -22,3 +22,6 @@ opensomeip-common.workspace = true
 opensomeip-platform.workspace = true
 opensomeip-someip.workspace = true
 opensomeip-transport.workspace = true
+
+[dev-dependencies]
+opensomeip-events = { workspace = true, features = ["host"] }

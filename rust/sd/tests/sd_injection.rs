@@ -6,8 +6,6 @@
 // Exclusive transport injection for service discovery.
 //
 // Left out:
-// - SdInjection.SdFacadesUseExclusiveTransports: it needs events::EventSubscriber, and
-//   the events module is not ported yet.
 // - SdInjection.DestructorSwallowsThrowingTransportStop: it needs a transport whose
 //   stop() throws. A Rust transport has no exception to throw, and the build aborts on
 //   panic.
@@ -16,10 +14,12 @@ mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Duration;
 
 use common::MulticastFake;
 use opensomeip_common::Result;
-use opensomeip_sd::{SdClient, SdConfig, SdServer};
+use opensomeip_events::{EventNotification, EventNotificationCallback, EventSubscriber};
+use opensomeip_sd::{SdClient, SdConfig, SdServer, ServiceInstance};
 use opensomeip_someip::{Message, MessagePtr};
 use opensomeip_transport::{Endpoint, ITransport, ITransportListenerPtr};
 
@@ -91,6 +91,105 @@ fn immediate_config() -> SdConfig {
         initial_delay_override_ms: 0,
         ..SdConfig::default()
     }
+}
+
+/// The address of the listener a fake holds: the C++ `listener()` pointer, `None` for
+/// `nullptr`.
+fn listener_of(transport: &MulticastFake) -> Option<*const ()> {
+    transport.listener().map(|listener| Arc::as_ptr(&listener).cast::<()>())
+}
+
+/// The C++ `[](const events::EventNotification&) {}`.
+fn ignore_notification() -> Option<EventNotificationCallback> {
+    Some(Arc::new(|_: &EventNotification| {}))
+}
+
+/// TC_SD_INJECT_EXCLUSIVE. Tests REQ_TRANSPORT_030.
+///
+/// Each facade borrows one transport. Stopping one does not stop the others.
+#[test]
+fn sd_facades_use_exclusive_transports() {
+    let client_net = Arc::new(MulticastFake::new());
+    let server_net = Arc::new(MulticastFake::new());
+    let subscriber_net = Arc::new(MulticastFake::new());
+    let config = immediate_config();
+
+    {
+        let client = SdClient::with_transport(&config, client_net.clone());
+        let server = SdServer::with_transport(&config, server_net.clone());
+        let subscriber = EventSubscriber::with_transport(0x0007, subscriber_net.clone());
+        assert_eq!(listener_of(&client_net), None);
+        assert_eq!(client_net.starts.load(Ordering::SeqCst), 0);
+
+        assert!(client.initialize());
+        assert!(server.initialize());
+        subscriber.set_default_endpoint(b"192.0.2.1", 30501);
+        assert_eq!(
+            subscriber.subscribe_eventgroup(
+                0x1234,
+                0x0001,
+                0x0001,
+                ignore_notification(),
+                None,
+                &[]
+            ),
+            Result::INVALID_STATE
+        );
+        assert!(subscriber.initialize());
+        assert_eq!(
+            subscriber.subscribe_eventgroup(
+                0x1234,
+                0x0001,
+                0x0001,
+                ignore_notification(),
+                None,
+                &[]
+            ),
+            Result::SUCCESS
+        );
+
+        assert_ne!(listener_of(&client_net), None);
+        assert_ne!(listener_of(&server_net), None);
+        assert_ne!(listener_of(&subscriber_net), None);
+        assert_ne!(listener_of(&client_net), listener_of(&server_net));
+        assert_ne!(listener_of(&client_net), listener_of(&subscriber_net));
+        assert!(!client_net.joined().is_empty());
+        assert_eq!(client_net.joined()[0], config.multicast_address);
+        assert!(!server_net.joined().is_empty());
+
+        let server_sent = server_net.messages().len();
+        assert!(client.find_service(
+            0x1234,
+            Some(Arc::new(|_: &[ServiceInstance]| {})),
+            Duration::from_millis(0)
+        ));
+        assert!(!client_net.messages().is_empty());
+        assert_eq!(server_net.messages().len(), server_sent);
+        assert_eq!(
+            client_net.destinations().last().map(|endpoint| endpoint.get_port()),
+            Some(config.multicast_port)
+        );
+
+        client.shutdown();
+        assert_eq!(client_net.stops.load(Ordering::SeqCst), 1);
+        assert_eq!(listener_of(&client_net), None);
+        assert!(server_net.is_running());
+        assert_ne!(listener_of(&server_net), None);
+        assert_eq!(server_net.stops.load(Ordering::SeqCst), 0);
+        assert!(subscriber_net.is_running());
+        assert_eq!(subscriber_net.stops.load(Ordering::SeqCst), 0);
+    }
+    assert_eq!(client_net.stops.load(Ordering::SeqCst), 1);
+    assert_eq!(server_net.stops.load(Ordering::SeqCst), 1);
+    assert_eq!(subscriber_net.stops.load(Ordering::SeqCst), 1);
+
+    let replacement = SdClient::with_transport(&config, client_net.clone());
+    assert!(replacement.initialize());
+    assert_eq!(client_net.starts.load(Ordering::SeqCst), 2);
+    assert_eq!(server_net.starts.load(Ordering::SeqCst), 1);
+    replacement.shutdown();
+    assert_eq!(client_net.stops.load(Ordering::SeqCst), 2);
+    assert_eq!(server_net.stops.load(Ordering::SeqCst), 1);
 }
 
 /// TC_SD_INJECT_MULTICAST. Tests REQ_TRANSPORT_030.
