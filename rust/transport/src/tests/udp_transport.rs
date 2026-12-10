@@ -7,7 +7,8 @@
 // that open a socket of their own use std::net::UdpSocket for it.
 //
 // The basic E2E profile's counters are one per process, and GoogleTest runs the cases one
-// after another, so the two cases that protect a message hold TEST_LOCK.
+// after another, so the two cases that protect a message hold E2E_TEST_LOCK, which the TCP
+// cases share.
 
 // A config or a binding is default-constructed and then assigned field by field, as the
 // C++ does.
@@ -34,8 +35,6 @@ use crate::{
     Endpoint, IMulticastTransport, ITransport, ITransportListener, MessageRejectionInfo,
     MessageRejectionStage, UdpTransport, UdpTransportConfig, fill_rejection_ids,
 };
-
-static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 /// The C++ fixture `UdpTransportTest`: what its SetUp leaves in `config`.
 ///
@@ -1445,7 +1444,7 @@ fn udp_e2e_binding(policy: E2EReceivePolicy) -> E2EReceiveBinding {
 /// Stack-managed UDP receive validates the default layout and rejects a bad CRC.
 #[test]
 fn stack_managed_e2e_rejects_corruption() {
-    let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = super::E2E_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut config = config();
     config.blocking = true;
     config.enable_tp = false;
@@ -1496,7 +1495,7 @@ fn stack_managed_e2e_rejects_corruption() {
 /// Application-managed UDP receive exposes a clean payload and E2E metadata.
 #[test]
 fn application_managed_e2e_exposes_metadata() {
-    let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = super::E2E_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut config = config();
     config.blocking = true;
     config.enable_tp = false;

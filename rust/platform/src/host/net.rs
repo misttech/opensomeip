@@ -48,6 +48,8 @@ pub const SO_SNDBUF: c_int = 7;
 pub const SO_RCVBUF: c_int = 8;
 /// The C `SO_KEEPALIVE`.
 pub const SO_KEEPALIVE: c_int = 9;
+/// The C `SO_LINGER`.
+pub const SO_LINGER: c_int = 13;
 /// The C `SO_REUSEPORT`.
 pub const SO_REUSEPORT: c_int = 15;
 /// The C `SO_RCVTIMEO`.
@@ -60,6 +62,15 @@ pub const IPPROTO_IP: c_int = 0;
 pub const IPPROTO_TCP: c_int = 6;
 /// The C `TCP_NODELAY`.
 pub const TCP_NODELAY: c_int = 1;
+/// The C `TCP_KEEPIDLE`.
+pub const TCP_KEEPIDLE: c_int = 4;
+/// The C `TCP_KEEPINTVL`.
+pub const TCP_KEEPINTVL: c_int = 5;
+/// The C `TCP_KEEPCNT`.
+pub const TCP_KEEPCNT: c_int = 6;
+/// Whether sockets take the TCP keep-alive options. The C++ leaves them out on embedded
+/// Zephyr and on lwIP.
+pub const TCP_KEEPALIVE_OPTIONS: bool = true;
 /// The C `IP_MULTICAST_IF`.
 pub const IP_MULTICAST_IF: c_int = 32;
 /// The C `IP_MULTICAST_TTL`.
@@ -198,6 +209,14 @@ unsafe extern "C" {
     fn recvmsg(fd: c_int, msg: *mut Msghdr, flags: c_int) -> isize;
     fn send(fd: c_int, buf: *const c_void, len: usize, flags: c_int) -> isize;
     fn recv(fd: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize;
+    #[link_name = "select"]
+    fn c_select(
+        nfds: c_int,
+        readfds: *mut FdSet,
+        writefds: *mut FdSet,
+        exceptfds: *mut FdSet,
+        timeout: *mut Timeval,
+    ) -> c_int;
     #[link_name = "inet_addr"]
     fn c_inet_addr(cp: *const c_char) -> u32;
 }
@@ -290,6 +309,60 @@ pub fn get_sock_name(fd: Socket) -> Option<SockAddrIn> {
     (result == 0).then(|| addr.into())
 }
 
+/* ---------- I/O multiplexing ----------------------------------------------- */
+
+/// How many descriptors a set holds: the C `FD_SETSIZE`.
+const FD_SETSIZE: usize = 1024;
+
+/// A set of sockets for [`select`]: the C `fd_set`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FdSet {
+    bits: [u64; FD_SETSIZE / 64],
+}
+
+impl FdSet {
+    /// A set of no sockets: `FD_ZERO`.
+    pub const fn new() -> Self {
+        Self { bits: [0; FD_SETSIZE / 64] }
+    }
+
+    /// The word and bit of a socket, if the set has room for it.
+    fn place(fd: Socket) -> Option<(usize, u64)> {
+        let fd = usize::try_from(fd).ok().filter(|fd| *fd < FD_SETSIZE)?;
+        Some((fd / 64, 1 << (fd % 64)))
+    }
+
+    /// Adds a socket: `FD_SET`. A descriptor the set has no room for, which C leaves
+    /// undefined, is not added.
+    pub fn set(&mut self, fd: Socket) {
+        if let Some((word, bit)) = Self::place(fd) {
+            self.bits[word] |= bit;
+        }
+    }
+
+    /// Whether a socket is in the set: `FD_ISSET`.
+    pub fn is_set(&self, fd: Socket) -> bool {
+        Self::place(fd).is_some_and(|(word, bit)| self.bits[word] & bit != 0)
+    }
+}
+
+/// Waits until a socket of `readfds` can be read or one of `writefds` written, or for
+/// `timeout`: the number of sockets ready, zero on a timeout, or a negative value. The
+/// sets are left holding the sockets that are ready.
+pub fn select(
+    nfds: c_int,
+    readfds: Option<&mut FdSet>,
+    writefds: Option<&mut FdSet>,
+    timeout: core::time::Duration,
+) -> c_int {
+    let mut tv =
+        Timeval { tv_sec: timeout.as_secs() as i64, tv_usec: i64::from(timeout.subsec_micros()) };
+    let pointer = |set: Option<&mut FdSet>| set.map_or(core::ptr::null_mut(), core::ptr::from_mut);
+    // SAFETY: each set is null or a live fd_set, and `tv` is a live timeval.
+    unsafe { c_select(nfds, pointer(readfds), pointer(writefds), core::ptr::null_mut(), &mut tv) }
+}
+
 /* ---------- Address conversion --------------------------------------------- */
 
 /// The address dotted text names, in network byte order, or [`INADDR_NONE`] if it names
@@ -330,6 +403,18 @@ pub fn setsockopt_byte(fd: Socket, level: c_int, optname: c_int, value: u8) -> c
 /// Sets a socket option that takes an IPv4 address in network byte order.
 pub fn setsockopt_addr(fd: Socket, level: c_int, optname: c_int, addr: u32) -> c_int {
     set_option(fd, level, optname, &addr)
+}
+
+/// Sets how a socket closes: `SO_LINGER`. With `on` and zero `seconds`, closing resets
+/// the connection.
+pub fn setsockopt_linger(fd: Socket, on: bool, seconds: c_int) -> c_int {
+    /// The C `struct linger`.
+    #[repr(C)]
+    struct Linger {
+        l_onoff: c_int,
+        l_linger: c_int,
+    }
+    set_option(fd, SOL_SOCKET, SO_LINGER, &Linger { l_onoff: c_int::from(on), l_linger: seconds })
 }
 
 /// Reads a socket option that gives an `int`.
@@ -495,6 +580,44 @@ mod tests {
         assert_eq!(set_nonblocking(fd), 0);
         assert_eq!(set_blocking(fd), 0);
         assert_eq!(close_socket(fd), 0);
+    }
+
+    #[test]
+    fn select_reports_a_listening_socket_with_a_connection_waiting() {
+        let loopback = inet_addr(b"127.0.0.1");
+        let listener = tcp_socket();
+        assert!(listener >= 0);
+        assert_eq!(bind_socket(listener, &SockAddrIn { addr: loopback, port: 0 }), 0);
+        assert_eq!(listen_socket(listener, 1), 0);
+        let at = get_sock_name(listener).expect("the listener is bound");
+
+        let mut read_fds = FdSet::new();
+        read_fds.set(listener);
+        assert!(read_fds.is_set(listener));
+        assert!(!read_fds.is_set(-1));
+        let wait = core::time::Duration::from_millis(20);
+        assert_eq!(select(listener + 1, Some(&mut read_fds), None, wait), 0);
+        assert!(!read_fds.is_set(listener), "a timeout leaves the set empty");
+
+        let client = tcp_socket();
+        assert_eq!(connect_socket(client, &at), 0);
+        read_fds.set(listener);
+        let wait = core::time::Duration::from_millis(2000);
+        assert_eq!(select(listener + 1, Some(&mut read_fds), None, wait), 1);
+        assert!(read_fds.is_set(listener));
+
+        let (accepted, peer) = accept_socket(listener);
+        assert!(accepted >= 0);
+        assert_eq!(Some(peer), get_sock_name(client));
+        assert_eq!(send_bytes(client, b"ping", 0), 4);
+        let mut buf = [0_u8; 8];
+        assert_eq!(recv_bytes(accepted, &mut buf, 0), 4);
+        assert_eq!(&buf[..4], b"ping");
+        assert_eq!(getsockopt_int(accepted, SOL_SOCKET, SO_ERROR), Some(0));
+
+        for fd in [accepted, client, listener] {
+            assert_eq!(close_socket(fd), 0);
+        }
     }
 
     #[test]
