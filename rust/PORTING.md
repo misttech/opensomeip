@@ -70,6 +70,14 @@
     - A cycle between modules: `someip` and `e2e` include each other. The
       E2E header and layout a `Message` holds live in `opensomeip-someip`, and
       `opensomeip-e2e` gives them their C++ names again.
+    - A table with a capacity: only the static backend bounds its tables.
+      The checks for a full table, and the code that recovers from one, are
+      absent. A bound the C++ states itself stays
+      (`MAX_MULTICAST_MEMBERSHIPS`).
+    - A callback that may be null: `Option` of the callback type, and `None`
+      for `nullptr`.
+    - Overloads: one name each (`call_method_sync` and `call_method_sync_to`).
+      A default argument is written out by the caller.
 13. **Headers.** Every file starts with the Mist copyright and SPDX lines. A
     file ported from C++ names the files it came from and their copyright
     holder under them.
