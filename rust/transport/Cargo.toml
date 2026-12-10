@@ -21,6 +21,13 @@ host = [
     "opensomeip-e2e/host",
     "opensomeip-tp/host",
 ]
+# The backend for Zephyr.
+zephyr = [
+    "opensomeip-platform/zephyr",
+    "opensomeip-someip/zephyr",
+    "opensomeip-e2e/zephyr",
+    "opensomeip-tp/zephyr",
+]
 
 [dependencies]
 opensomeip-common.workspace = true

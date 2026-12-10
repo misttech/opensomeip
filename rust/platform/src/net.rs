@@ -10,7 +10,7 @@
 //! (a negative result is a failure, and [`socket_errno`] says which), but take Rust
 //! types, so the code above this crate has no `unsafe`.
 
-pub use crate::host::net::*;
+pub use crate::backend::net::*;
 
 /// An IPv4 address and port.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

@@ -14,11 +14,11 @@ use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 
-pub use crate::host::thread::{ConditionVariable, Mutex, Thread, ThreadId};
+pub use crate::backend::thread::{ConditionVariable, Mutex, Thread, ThreadId};
 
 /// What a thread does to itself.
 pub mod this_thread {
-    pub use crate::host::thread::{get_id, sleep_for};
+    pub use crate::backend::thread::{get_id, sleep_for};
 }
 
 /// Holds a [`Mutex`] for as long as it lives.
