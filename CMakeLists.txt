@@ -62,6 +62,9 @@ option(BUILD_BENCHMARKS "Build performance benchmarks" OFF)
 option(BUILD_TOOLS "Build development tools (reserved for future use)" OFF)
 option(SOMEIP_DEV_TOOLS "Enable development tools (static analysis, formatting, traceability targets)" ON)
 option(BUILD_CAPI "Build C API wrapper (extern C FFI boundary)" ${PROJECT_IS_TOP_LEVEL})
+option(OPENSOMEIP_CAPI_RUST "Take the C API from the Rust port's archive (rust/capi) instead of building src/capi" OFF)
+set(OPENSOMEIP_CAPI_RUST_LIB "${CMAKE_CURRENT_SOURCE_DIR}/rust/target/release/libopensomeip_capi.a"
+    CACHE FILEPATH "The archive `cargo build --release -p opensomeip-capi` makes in rust/")
 option(COVERAGE "Enable code coverage reporting" OFF)
 option(ENABLE_WERROR "Treat compiler warnings as errors (recommended for CI)" OFF)
 
@@ -655,7 +658,7 @@ if(BUILD_CAPI)
     install(DIRECTORY include/capi/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/someip/capi
         FILES_MATCHING PATTERN "*.h"
     )
-    if(TARGET opensomeip_capi)
+    if(TARGET opensomeip_capi AND NOT OPENSOMEIP_CAPI_RUST)
         list(APPEND _OPENSOMEIP_INSTALL_TARGETS opensomeip_capi)
     endif()
 endif()

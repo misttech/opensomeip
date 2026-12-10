@@ -191,7 +191,21 @@ if(SOMEIP_USE_STATIC_ALLOC)
 endif()
 
 # C API wrapper library (extern "C" FFI boundary)
-if(BUILD_CAPI)
+if(BUILD_CAPI AND OPENSOMEIP_CAPI_RUST)
+    # The same target name and header, with the Rust port behind them, so tests/capi
+    # runs against it unchanged.
+    if(NOT EXISTS "${OPENSOMEIP_CAPI_RUST_LIB}")
+        message(FATAL_ERROR "OPENSOMEIP_CAPI_RUST: ${OPENSOMEIP_CAPI_RUST_LIB} not found. "
+            "Run `cargo build --release -p opensomeip-capi` in rust/.")
+    endif()
+    find_package(Threads REQUIRED)
+    add_library(opensomeip_capi STATIC IMPORTED GLOBAL)
+    set_target_properties(opensomeip_capi PROPERTIES
+        IMPORTED_LOCATION "${OPENSOMEIP_CAPI_RUST_LIB}"
+        INTERFACE_INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/include"
+        INTERFACE_LINK_LIBRARIES "Threads::Threads;${CMAKE_DL_LIBS};m"
+    )
+elseif(BUILD_CAPI)
     set(OPENSOMEIP_CAPI_SOURCES
         capi/opensomeip_message.cpp
         capi/opensomeip_serializer.cpp

@@ -16,8 +16,7 @@ A port of the C++ stack in this repository to Rust: one crate per module under
 | `opensomeip-sd` | `src/sd`, `include/sd` | Service Discovery: `SdServer`, which offers services and answers finds and subscriptions, and `SdClient`, which finds services and subscribes to their event groups, over `ServiceInstance`, `SdConfig` and the timing of offers, `SdMessage` with its entries and options, `SdSessionState` (the session counters of one source address) and `MulticastMembership` (retrying a multicast join that failed). |
 | `opensomeip-rpc` | `src/rpc`, `include/rpc`, `src/common/callback_storage.h` | Method calls: `RpcClient` (synchronous and asynchronous calls, fire-and-forget requests) and `RpcServer` (method handlers, alone on a transport or beside other services on a `ServiceDemux`). |
 | `opensomeip-events` | `src/events`, `include/events` | Events and fields: `EventPublisher` (events, fields with getters and setters, subscriptions with a TTL, multicast above a threshold) and `EventSubscriber` (eventgroup subscriptions, and reading and writing fields). |
-
-Still to come: the C API.
+| `opensomeip-capi` | `src/capi`, `include/capi/opensomeip.h` | The C API: the header's 106 functions over the crates above, as a static and a shared library. |
 
 ## Building and testing
 
@@ -26,18 +25,29 @@ cd rust
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
-cargo build --workspace --no-default-features --target thumbv7em-none-eabihf
+cargo build -p opensomeip-common -p opensomeip-platform -p opensomeip-serialization \
+    --no-default-features --target thumbv7em-none-eabihf
 ```
 
-The last command builds what needs no operating system for a Cortex-M4/M7
-with an FPU.
+The last command builds, for a Cortex-M4/M7 with an FPU, the crates that need
+no operating system. The others need a clock or threads, which only the
+`host` backend of `opensomeip-platform` provides so far.
 
 ## How it is checked
 
 - **Tests.** Each C++ test that applies has a Rust test with the same name in
   the module it tests. `PORTING.md` says which do not apply and why.
-- **The C API.** The port will export the functions of
-  `include/capi/opensomeip.h`, so `tests/capi` runs against it unchanged.
+- **The C API.** `opensomeip-capi` exports the functions of
+  `include/capi/opensomeip.h`. Upstream's build takes the C API from it with
+  `-DOPENSOMEIP_CAPI_RUST=ON`, and `tests/capi` then runs against it
+  unchanged:
+
+  ```sh
+  (cd rust && cargo build --release -p opensomeip-capi)
+  cmake -S . -B build-capi-rust -DBUILD_TESTS=ON -DOPENSOMEIP_CAPI_RUST=ON
+  cmake --build build-capi-rust
+  ctest --test-dir build-capi-rust -L capi
+  ```
 - **On a board.** The Zephyr samples are run in C++ and in Rust on a
   simulated NUCLEO-H743ZI, and the Ethernet frames and console output of the
   two are compared.

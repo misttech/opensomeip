@@ -1,0 +1,27 @@
+# Copyright 2026 Mist Tecnologia LTDA. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "opensomeip-capi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Port of OpenSOME/IP src/capi: the C API of include/capi/opensomeip.h"
+
+[lib]
+name = "opensomeip_capi"
+# The archive and the shared library upstream's C API tests link, and a Rust library.
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+opensomeip-common.workspace = true
+opensomeip-platform = { workspace = true, features = ["host"] }
+opensomeip-someip = { workspace = true, features = ["host"] }
+opensomeip-serialization.workspace = true
+opensomeip-e2e = { workspace = true, features = ["host"] }
+opensomeip-tp = { workspace = true, features = ["host"] }
+opensomeip-transport = { workspace = true, features = ["host"] }
+opensomeip-sd = { workspace = true, features = ["host"] }
+opensomeip-rpc = { workspace = true, features = ["host"] }
+opensomeip-events = { workspace = true, features = ["host"] }

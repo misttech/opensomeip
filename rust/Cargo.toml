@@ -5,7 +5,7 @@
 # README.md and PORTING.md.
 [workspace]
 resolver = "3"
-members = ["common", "platform", "someip", "serialization", "core", "e2e", "tp", "transport", "sd", "rpc", "events"]
+members = ["common", "platform", "someip", "serialization", "core", "e2e", "tp", "transport", "sd", "rpc", "events", "capi"]
 
 [workspace.package]
 version = "0.1.0"
