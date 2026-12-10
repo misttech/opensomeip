@@ -17,3 +17,6 @@ default = ["host"]
 # The backend for a hosted operating system, over the Rust standard library: the
 # counterpart of include/platform/posix and include/platform/host.
 host = []
+# The backend for Zephyr, the counterpart of include/platform/zephyr. It calls the C shim
+# zephyr/someip_shim.c, which the Zephyr application compiles.
+zephyr = []

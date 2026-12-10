@@ -1,0 +1,16 @@
+# Copyright 2026 Mist Tecnologia LTDA. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "opensomeip-samples-rt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "What a Rust Zephyr sample needs besides the stack: the allocator, the panic handler and printing"
+
+[lib]
+name = "rt"
+
+[dependencies]
+opensomeip-platform.workspace = true

@@ -30,8 +30,31 @@ cargo build -p opensomeip-common -p opensomeip-platform -p opensomeip-serializat
 ```
 
 The last command builds, for a Cortex-M4/M7 with an FPU, the crates that need
-no operating system. The others need a clock or threads, which only the
-`host` backend of `opensomeip-platform` provides so far.
+no operating system. The others need a clock or threads, which a backend of
+`opensomeip-platform` provides: `host` (the default) or `zephyr`.
+
+## On Zephyr
+
+With the `zephyr` feature in place of `host`, `opensomeip-platform` takes
+threads, locks, the clock, sockets and the console from Zephyr, through the C
+shim `platform/zephyr/someip_shim.c`. Every crate above it but the C API has a
+`zephyr` feature that passes it down.
+
+`samples/` holds Rust twins of `zephyr/samples`: `someip_echo`,
+`someip_server`, `someip_client` and `someip_sd_client`. Each is a Zephyr
+application that prints what its C++ twin prints. `cmake/rust_app.cmake`
+builds the application's Cargo package as a static library and links it with
+the shim and a C `main`:
+
+```sh
+cmake -S rust/samples/someip_server -B build -G Ninja -DBOARD=nucleo_h743zi
+ninja -C build
+```
+
+The samples are a workspace of their own (`samples/Cargo.toml`), since they
+build for a board only. They need the Rust target of the board's CPU
+(`rustup target add thumbv7em-none-eabi` for a Cortex-M7 without the hard-float
+ABI) and no Zephyr bindings.
 
 ## How it is checked
 

@@ -16,6 +16,8 @@ name = "opensomeip_someip"
 default = ["host"]
 # The backend for a hosted operating system.
 host = ["opensomeip-platform/host"]
+# The backend for Zephyr.
+zephyr = ["opensomeip-platform/zephyr"]
 
 [dependencies]
 opensomeip-common.workspace = true
