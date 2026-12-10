@@ -7,7 +7,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Port of OpenSOME/IP src/transport: endpoints and the UDP transport"
+description = "Port of OpenSOME/IP src/transport: endpoints and the UDP and TCP transports"
 
 [lib]
 name = "opensomeip_transport"
