@@ -8,6 +8,7 @@
 //! - [`multicast_transport`]: joining and leaving multicast groups.
 //! - [`message_rejection`]: what a listener is told about a message that was refused.
 //! - [`udp_transport`]: the transport over UDP sockets.
+//! - [`tcp_transport`]: the transport over TCP connections, as a client or a server.
 
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -18,6 +19,7 @@ extern crate alloc;
 pub mod endpoint;
 pub mod message_rejection;
 pub mod multicast_transport;
+pub mod tcp_transport;
 pub mod transport;
 pub mod udp_transport;
 
@@ -30,6 +32,10 @@ pub use message_rejection::{
     fill_rejection_ids_from_message,
 };
 pub use multicast_transport::IMulticastTransport;
+pub use tcp_transport::{
+    MAX_TCP_CONNECTIONS, TcpConnection, TcpConnectionState, TcpParseOutcome, TcpTransport,
+    TcpTransportConfig,
+};
 pub use transport::{ITransport, ITransportListener, ITransportListenerPtr, ITransportPtr};
 pub use udp_transport::{MulticastError, UdpTransport, UdpTransportConfig};
 

@@ -279,7 +279,9 @@ impl ITransport for UdpTransport {
     }
 
     fn set_listener(&self, listener: Option<ITransportListenerPtr>) {
-        *self.inner.listener.lock() = listener;
+        // The listener replaced is let go once the lock is released: dropping it may run
+        // code that comes back to the transport.
+        let _previous = core::mem::replace(&mut *self.inner.listener.lock(), listener);
     }
 
     /// Implements REQ_TRANSPORT_020, REQ_TRANSPORT_021, REQ_TRANSPORT_022,
@@ -318,7 +320,7 @@ impl ITransport for UdpTransport {
         }
 
         self.inner.running.store(false, Ordering::Release);
-        *self.inner.listener.lock() = None;
+        let _previous = self.inner.listener.lock().take();
 
         // Close socket to wake up receive thread
         let fd = self.inner.socket_fd.swap(SOMEIP_INVALID_SOCKET, Ordering::AcqRel);
