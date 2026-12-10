@@ -78,7 +78,7 @@ static bool send_and_receive(UdpTransport& transport,
 int main() {
     printf("=== SOME/IP Client (Zephyr native_sim) ===\n");
 
-    Endpoint client_ep("0.0.0.0", 0);
+    Endpoint client_ep("0.0.0.0", CONFIG_SOMEIP_SAMPLE_CLIENT_PORT);
     UdpTransport transport(client_ep);
     if (transport.start() != Result::SUCCESS) {
         printf("[client] Failed to start transport\n");
@@ -88,7 +88,7 @@ int main() {
     auto bound = transport.get_local_endpoint();
     printf("[client] Bound to port %d\n", bound.get_port());
 
-    Endpoint server("127.0.0.1", SERVER_PORT);
+    Endpoint server(CONFIG_SOMEIP_SAMPLE_SERVER_ADDR, SERVER_PORT);
 
     const char* messages[] = {
         "Hello from Zephyr!",

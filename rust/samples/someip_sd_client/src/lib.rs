@@ -13,6 +13,7 @@ extern crate alloc;
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::ffi::{CStr, c_char};
 use core::time::Duration;
 
 use opensomeip_common::Result;
@@ -24,6 +25,11 @@ use rt::{Text, print};
 
 const SERVICE_ID: u16 = 0x1000;
 const METHOD_HELLO: u16 = 0x0001;
+
+unsafe extern "C" {
+    /// `CONFIG_SOMEIP_SAMPLE_UNICAST_ADDR`, from `config.c`.
+    fn sample_unicast_addr() -> *const c_char;
+}
 
 /// The address and port of the service once it is found: the C++ `discovered`,
 /// `disc_address` and `disc_port`.
@@ -76,6 +82,8 @@ pub extern "C" fn rust_main() -> i32 {
     let cfg = SdConfig {
         multicast_address: b"239.255.255.251".to_vec(),
         multicast_port: 30490,
+        // SAFETY: the function returns a string constant of the application's.
+        unicast_address: unsafe { CStr::from_ptr(sample_unicast_addr()) }.to_bytes().to_vec(),
         ..SdConfig::default()
     };
 
