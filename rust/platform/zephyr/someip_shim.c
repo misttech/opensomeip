@@ -158,9 +158,8 @@ uint64_t cpp_someip_uptime_ns(void)
 
 void cpp_someip_console_write(const uint8_t *bytes, size_t len)
 {
-	for (size_t i = 0; i < len; i++) {
-		printk("%c", bytes[i]);
-	}
+	/* One call for the whole slice: printk("%c") per byte set up a format state per byte. */
+	k_str_out((char *)bytes, len);
 }
 
 /* ---------- Sockets --------------------------------------------------------- */
