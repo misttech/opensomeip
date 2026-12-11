@@ -32,14 +32,15 @@ use common::{
     nonblocking_config, receive_sd_ack, sd_someip_message, skip, test_lock, udp_transport,
 };
 use opensomeip_common::Result;
+use opensomeip_platform::buffer_pool::ByteBuffer;
 use opensomeip_platform::net;
 use opensomeip_sd::sd_client::set_replay_before_commit_hook;
 use opensomeip_sd::{
-    EntryType, EventGroupEntry, FindServiceCallback, IPv4EndpointOption, IPv4MulticastOption,
-    IPv4SdEndpointOption, IPv6SdEndpointOption, InitialDataDelivery, MulticastState, SdClient,
-    SdConfig, SdEntry, SdEntryStorage, SdMessage, SdOptionStorage, SdServer, SdSessionState,
-    ServiceAvailableCallback, ServiceEntry, ServiceInstance, SubscriptionState,
-    canonical_ipv6_address,
+    ConfigurationOption, EntryType, EventGroupEntry, FindServiceCallback, IPv4EndpointOption,
+    IPv4MulticastOption, IPv4SdEndpointOption, IPv6EndpointOption, IPv6SdEndpointOption,
+    InitialDataDelivery, MulticastState, SdClient, SdConfig, SdEntry, SdEntryStorage, SdMessage,
+    SdOptionStorage, SdServer, SdSessionState, ServiceAvailableCallback, ServiceEntry,
+    ServiceInstance, SubscriptionState, canonical_ipv6_address, sd_address_in_configured_subnet,
 };
 use opensomeip_someip::{
     Message, MessagePtr, RequestId, SOMEIP_SD_CLIENT_ID, SOMEIP_SD_INTERFACE_VERSION,
@@ -3755,4 +3756,449 @@ fn default_constructors_start_session_at_one() {
     assert!(offer_msg.get_reboot_flag());
     assert_eq!(find_msg.get_session_id(), 0x0001);
     assert!(find_msg.get_reboot_flag());
+}
+
+fn subnet_sd_config() -> SdConfig {
+    let mut config = SdConfig::default();
+    config.has_initial_delay_override = true;
+    config.initial_delay_override_ms = 600000;
+    config.repetition_base = ms(600000);
+    config.repetition_max = ms(600000);
+    config.cyclic_offer = ms(600000);
+    config.unicast_address = b"192.0.2.20".to_vec();
+    config.sd_subnet_address = b"192.0.2.20".to_vec();
+    config.sd_subnet_prefix = 24;
+    config
+}
+
+fn deliver_sd(net: &MulticastFake, sd: SdMessage, sender: &Endpoint) {
+    deliver_sd_bytes(net, sd.serialize(), sender);
+}
+
+fn deliver_sd_bytes(net: &MulticastFake, payload: ByteBuffer, sender: &Endpoint) {
+    let mut someip_msg = sd_someip_message(0x0001);
+    someip_msg.set_interface_version(SOMEIP_SD_INTERFACE_VERSION);
+    someip_msg.set_payload(payload);
+    let listener = net.listener().expect("SD listener is not ready");
+    listener.on_message_received(Arc::new(someip_msg), sender);
+}
+
+fn offer_with_endpoint(service_id: u16, option_index: u8) -> SdMessage {
+    let mut offer = ServiceEntry::new(EntryType::OFFER_SERVICE);
+    offer.set_service_id(service_id);
+    offer.set_instance_id(0x0001);
+    offer.set_major_version(1);
+    offer.set_ttl(30);
+    offer.set_index1(option_index);
+    offer.set_num_opts1(1);
+    let mut message = SdMessage::new();
+    message.set_reboot(true);
+    message.set_unicast(true);
+    assert!(message.add_entry(offer));
+    message
+}
+
+fn ipv4_endpoint(address: &[u8]) -> IPv4EndpointOption {
+    let mut option = IPv4EndpointOption::new();
+    option.set_ipv4_address_from_string(address);
+    option.set_port(30509);
+    option.set_protocol(0x11);
+    option
+}
+
+/// An Offer of 0x1234/0x0001, major 1, that references the option at `index1`.
+fn offer_1234_at(index1: u8) -> ServiceEntry {
+    let mut offer = ServiceEntry::new(EntryType::OFFER_SERVICE);
+    offer.set_service_id(0x1234);
+    offer.set_instance_id(0x0001);
+    offer.set_major_version(1);
+    offer.set_ttl(30);
+    offer.set_index1(index1);
+    offer.set_num_opts1(1);
+    offer
+}
+
+/// A Subscribe to 0x1234/0x0001/0x0001, major 1, TTL 1800, that references the option
+/// at `index1`.
+fn subscribe_1234_at(index1: u8) -> EventGroupEntry {
+    let mut subscribe = EventGroupEntry::new(EntryType::SUBSCRIBE_EVENTGROUP);
+    subscribe.set_service_id(0x1234);
+    subscribe.set_instance_id(0x0001);
+    subscribe.set_eventgroup_id(0x0001);
+    subscribe.set_major_version(1);
+    subscribe.set_ttl(1800);
+    subscribe.set_index1(index1);
+    subscribe.set_num_opts1(1);
+    subscribe
+}
+
+/// An SdMessage with the Reboot and Unicast flags set.
+fn unicast_sd_message() -> SdMessage {
+    let mut message = SdMessage::new();
+    message.set_reboot(true);
+    message.set_unicast(true);
+    message
+}
+
+/// TC_SD_SUBNET. Tests REQ_SD_357, feat_req_someipsd_1135.
+///
+/// Prefix 0 accepts every address. A configured /24 keeps in-subnet endpoints and drops
+/// entries that reference an outside address.
+#[test]
+fn sd_subnet_check() {
+    let open = SdConfig::default();
+    assert!(sd_address_in_configured_subnet(&open, b"198.51.100.9"));
+    let mut slash24 = subnet_sd_config();
+    assert!(sd_address_in_configured_subnet(&slash24, b"192.0.2.40"));
+    assert!(!sd_address_in_configured_subnet(&slash24, b"198.51.100.9"));
+    slash24.sd_subnet_prefix = 32;
+    assert!(sd_address_in_configured_subnet(&slash24, b"192.0.2.20"));
+    assert!(!sd_address_in_configured_subnet(&slash24, b"192.0.2.21"));
+
+    let net = Arc::new(MulticastFake::new());
+    let client = SdClient::with_transport(&subnet_sd_config(), net.clone());
+    assert!(client.initialize());
+
+    let mut outside = offer_with_endpoint(0x1235, 0);
+    assert!(outside.add_option(ipv4_endpoint(b"198.51.100.9")));
+    deliver_sd(&net, outside, &Endpoint::new(b"198.51.100.9", 40000));
+    assert!(client.get_available_services(0x1235).is_empty());
+
+    let mut mixed = unicast_sd_message();
+    let good = offer_1234_at(0);
+    let mut bad = offer_1234_at(1);
+    bad.set_service_id(0x1235);
+    assert!(mixed.add_entry(good));
+    assert!(mixed.add_entry(bad));
+    assert!(mixed.add_option(ipv4_endpoint(b"192.0.2.40")));
+    assert!(mixed.add_option(ipv4_endpoint(b"198.51.100.9")));
+    deliver_sd(&net, mixed, &Endpoint::new(b"192.0.2.8", 40000));
+
+    let installed = client.get_available_services(0x1234);
+    assert_eq!(installed.len(), 1);
+    assert_eq!(installed[0].ip_address, b"192.0.2.40");
+    assert!(client.get_available_services(0x1235).is_empty());
+    client.shutdown();
+
+    let open_net = Arc::new(MulticastFake::new());
+    let mut unchecked = SdConfig::default();
+    unchecked.has_initial_delay_override = true;
+    unchecked.initial_delay_override_ms = 600000;
+    unchecked.repetition_base = ms(600000);
+    unchecked.repetition_max = ms(600000);
+    unchecked.cyclic_offer = ms(600000);
+    let open_client = SdClient::with_transport(&unchecked, open_net.clone());
+    assert!(open_client.initialize());
+    let mut any = offer_with_endpoint(0x1235, 0);
+    assert!(any.add_option(ipv4_endpoint(b"198.51.100.9")));
+    deliver_sd(&open_net, any, &Endpoint::new(b"198.51.100.9", 40000));
+    assert_eq!(open_client.get_available_services(0x1235).len(), 1);
+    open_client.shutdown();
+
+    let server_net = Arc::new(MulticastFake::new());
+    let server = SdServer::with_transport(&subnet_sd_config(), server_net.clone());
+    assert!(server.initialize());
+    let mut offered = ServiceInstance::new(0x1234, 0x0001, 1, 0);
+    offered.ttl_seconds = 30;
+    assert!(server.offer_service(&offered, b"192.0.2.20:30509", b"", &[0x0001]));
+    let accepted = Arc::new(AtomicI32::new(0));
+    let counter = accepted.clone();
+    server.set_subscription_accepted_callback(Arc::new(
+        move |_: u16, _: u16, _: u16, _: &Endpoint, _: InitialDataDelivery| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        },
+    ));
+
+    let mut bad_subscribe = unicast_sd_message();
+    assert!(bad_subscribe.add_entry(subscribe_1234_at(0)));
+    assert!(bad_subscribe.add_option(ipv4_endpoint(b"198.51.100.9")));
+    deliver_sd(&server_net, bad_subscribe, &Endpoint::new(b"198.51.100.8", 41000));
+    assert_eq!(accepted.load(Ordering::SeqCst), 0);
+    assert!(server_net.messages().is_empty());
+
+    let mut good_subscribe = unicast_sd_message();
+    assert!(good_subscribe.add_entry(subscribe_1234_at(0)));
+    let mut in_subnet = ipv4_endpoint(b"192.0.2.40");
+    in_subnet.set_port(30510);
+    assert!(good_subscribe.add_option(in_subnet));
+    deliver_sd(&server_net, good_subscribe, &Endpoint::new(b"192.0.2.10", 40000));
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+    assert_eq!(server_net.messages().len(), 1);
+    server.shutdown();
+}
+
+/// TC_SD_SUBNET_SD_ENDPOINT. Tests REQ_SD_357.
+///
+/// An in-subnet IPv4 SD endpoint still selects the reply address. An off-subnet one is
+/// ignored and the datagram source is used.
+#[test]
+fn sd_subnet_check_accepts_in_subnet_sd_endpoint() {
+    let net = Arc::new(MulticastFake::new());
+    let server = SdServer::with_transport(&subnet_sd_config(), net.clone());
+    assert!(server.initialize());
+    let mut offered = ServiceInstance::new(0x1234, 0x0001, 1, 0);
+    offered.ttl_seconds = 30;
+    assert!(server.offer_service(&offered, b"192.0.2.20:30509", b"", &[]));
+
+    let find_with_sd_endpoint = |address: &[u8]| {
+        let mut sd_endpoint = IPv4SdEndpointOption::new();
+        sd_endpoint.set_ipv4_address_from_string(address);
+        sd_endpoint.set_port(40001);
+        sd_endpoint.set_protocol(0x11);
+        let mut find = ServiceEntry::new(EntryType::FIND_SERVICE);
+        find.set_service_id(0x1234);
+        find.set_instance_id(0x0001);
+        find.set_major_version(1);
+        find.set_ttl(3);
+        let mut message = unicast_sd_message();
+        assert!(message.add_option(sd_endpoint));
+        assert!(message.add_entry(find));
+        message
+    };
+
+    let sender = Endpoint::new(b"198.51.100.8", 41000);
+    deliver_sd(&net, find_with_sd_endpoint(b"192.0.2.40"), &sender);
+    let destinations = net.destinations();
+    assert!(!destinations.is_empty());
+    assert_eq!(destinations.last().unwrap().get_address(), b"192.0.2.40");
+    assert_eq!(destinations.last().unwrap().get_port(), 40001);
+
+    deliver_sd(&net, find_with_sd_endpoint(b"198.51.100.9"), &sender);
+    let destinations = net.destinations();
+    assert_eq!(destinations.last().unwrap().get_address(), b"198.51.100.8");
+    assert_eq!(destinations.last().unwrap().get_port(), 41000);
+    server.shutdown();
+}
+
+/// The serialized message with an unknown 6-byte option (type 0x99) put before the
+/// first option. The message holds one entry.
+fn prepend_unknown_option(serialized: &[u8]) -> ByteBuffer {
+    let options_len_offset = 1 + 3 + 4 + 16;
+    let options_start = options_len_offset + 4;
+    let mut modified = serialized[..options_start].to_vec();
+    modified.extend_from_slice(&[0x00, 0x03, 0x99, 0x00, 0xAA, 0xBB]);
+    modified.extend_from_slice(&serialized[options_start..]);
+    let new_options_len = (modified.len() - options_start) as u32;
+    modified[options_len_offset..options_start].copy_from_slice(&new_options_len.to_be_bytes());
+    modified
+}
+
+/// TC_SD_SUBNET_WIRE. Tests REQ_SD_357.
+///
+/// A skipped option does not shift the subnet check, and an IPv6 endpoint does not make
+/// an in-subnet IPv4 endpoint look outside.
+#[test]
+fn sd_subnet_check_uses_wire_index_and_ignores_ipv6() {
+    let config = subnet_sd_config();
+
+    let mut off_subnet = unicast_sd_message();
+    assert!(off_subnet.add_entry(offer_1234_at(1)));
+    assert!(off_subnet.add_option(ipv4_endpoint(b"198.51.100.9")));
+    let mut parsed_off = SdMessage::new();
+    assert!(parsed_off.deserialize(&prepend_unknown_option(&off_subnet.serialize())));
+    let off_entry = parsed_off.get_entries()[0].as_entry();
+    assert!(parsed_off.entry_references_endpoint_outside_subnet(off_entry, &config));
+
+    let mut only_unknown = unicast_sd_message();
+    assert!(only_unknown.add_entry(offer_1234_at(0)));
+    assert!(only_unknown.add_option(ipv4_endpoint(b"198.51.100.9")));
+    let mut parsed_unknown = SdMessage::new();
+    assert!(parsed_unknown.deserialize(&prepend_unknown_option(&only_unknown.serialize())));
+    let unknown_entry = parsed_unknown.get_entries()[0].as_entry();
+    assert!(!parsed_unknown.entry_references_endpoint_outside_subnet(unknown_entry, &config));
+
+    let mut ipv6 = IPv6EndpointOption::new();
+    let mut addr = [0_u8; 16];
+    addr[0] = 0x20;
+    addr[1] = 0x01;
+    addr[15] = 0x01;
+    ipv6.set_ipv6_address(&addr);
+    ipv6.set_protocol(0x11);
+    ipv6.set_port(30509);
+    let mut both = offer_1234_at(0);
+    both.set_num_opts1(2);
+    let mut mixed = unicast_sd_message();
+    assert!(mixed.add_entry(both));
+    assert!(mixed.add_option(ipv6));
+    assert!(mixed.add_option(ipv4_endpoint(b"192.0.2.40")));
+    let mut parsed_mixed = SdMessage::new();
+    assert!(parsed_mixed.deserialize(&mixed.serialize()));
+    let mixed_entry = parsed_mixed.get_entries()[0].as_entry();
+    assert!(!parsed_mixed.entry_references_endpoint_outside_subnet(mixed_entry, &config));
+
+    let net = Arc::new(MulticastFake::new());
+    let client = SdClient::with_transport(&config, net.clone());
+    assert!(client.initialize());
+    deliver_sd_bytes(
+        &net,
+        prepend_unknown_option(&off_subnet.serialize()),
+        &Endpoint::new(b"198.51.100.9", 40000),
+    );
+    assert!(client.get_available_services(0x1234).is_empty());
+    client.shutdown();
+}
+
+/// TC_SD_SUBNET_WIRE_CONSUME. Tests REQ_SD_357.
+///
+/// A skipped option must not make consumers install a later endpoint. Wire index 1 is
+/// the in-subnet address; storage index 1 is not.
+#[test]
+fn sd_subnet_check_consumes_wire_index() {
+    let config = subnet_sd_config();
+
+    let mut offer_msg = unicast_sd_message();
+    assert!(offer_msg.add_entry(offer_1234_at(1)));
+    assert!(offer_msg.add_option(ipv4_endpoint(b"192.0.2.40")));
+    let mut shifted = ipv4_endpoint(b"198.51.100.9");
+    shifted.set_port(30511);
+    assert!(offer_msg.add_option(shifted));
+    let offer_wire = prepend_unknown_option(&offer_msg.serialize());
+
+    let mut parsed = SdMessage::new();
+    assert!(parsed.deserialize(&offer_wire));
+    let entry = parsed.get_entries()[0].as_entry();
+    assert!(!parsed.entry_references_endpoint_outside_subnet(entry, &config));
+    let Some(SdOptionStorage::IPv4Endpoint(selected_ep)) = parsed.option_at_wire_index(1) else {
+        panic!("wire index 1 is not an IPv4 endpoint");
+    };
+    assert_eq!(selected_ep.get_ipv4_address_string(), b"192.0.2.40");
+    assert!(parsed.get_options().len() >= 2);
+    let SdOptionStorage::IPv4Endpoint(stored_later) = &parsed.get_options()[1] else {
+        panic!("storage index 1 is not an IPv4 endpoint");
+    };
+    assert_eq!(stored_later.get_ipv4_address_string(), b"198.51.100.9");
+
+    let net = Arc::new(MulticastFake::new());
+    let client = SdClient::with_transport(&config, net.clone());
+    assert!(client.initialize());
+    deliver_sd_bytes(&net, offer_wire, &Endpoint::new(b"198.51.100.8", 40000));
+    let installed = client.get_available_services(0x1234);
+    assert_eq!(installed.len(), 1);
+    assert_eq!(installed[0].ip_address, b"192.0.2.40");
+    assert_eq!(installed[0].port, 30509);
+    client.shutdown();
+
+    let server_net = Arc::new(MulticastFake::new());
+    let server = SdServer::with_transport(&config, server_net.clone());
+    assert!(server.initialize());
+    let mut offered = ServiceInstance::new(0x1234, 0x0001, 1, 0);
+    offered.ttl_seconds = 30;
+    assert!(server.offer_service(&offered, b"192.0.2.20:30509", b"", &[0x0001]));
+    let accepted = Arc::new(Mutex::new((0, Endpoint::default())));
+    let record = accepted.clone();
+    server.set_subscription_accepted_callback(Arc::new(
+        move |_: u16, _: u16, _: u16, endpoint: &Endpoint, _: InitialDataDelivery| {
+            let mut record = record.lock().unwrap();
+            record.0 += 1;
+            record.1 = endpoint.clone();
+        },
+    ));
+
+    let mut subscribe_msg = unicast_sd_message();
+    assert!(subscribe_msg.add_entry(subscribe_1234_at(1)));
+    let mut in_subnet = ipv4_endpoint(b"192.0.2.40");
+    in_subnet.set_port(30510);
+    assert!(subscribe_msg.add_option(in_subnet));
+    assert!(subscribe_msg.add_option(ipv4_endpoint(b"198.51.100.9")));
+    deliver_sd_bytes(
+        &server_net,
+        prepend_unknown_option(&subscribe_msg.serialize()),
+        &Endpoint::new(b"192.0.2.10", 40000),
+    );
+    let (count, accepted_endpoint) = accepted.lock().unwrap().clone();
+    assert_eq!(count, 1);
+    assert_eq!(accepted_endpoint.get_address(), b"192.0.2.40");
+    assert_eq!(accepted_endpoint.get_port(), 30510);
+    server.shutdown();
+}
+
+/// TC_SD_SUBNET_PAST_255. Tests REQ_SD_357.
+///
+/// An option run that starts at index 255 still checks the next option.
+///
+/// The C++ skips when its option storage cannot hold 257 options, which only the static
+/// backend's cannot.
+#[test]
+fn sd_subnet_check_rejects_run_past_index255() {
+    let config = subnet_sd_config();
+    let mut offer = offer_1234_at(255);
+    offer.set_num_opts1(2);
+    let mut message = unicast_sd_message();
+    assert!(message.add_entry(offer));
+    for _ in 0..256 {
+        assert!(message.add_option(ConfigurationOption::new()));
+    }
+    assert!(message.add_option(ipv4_endpoint(b"198.51.100.9")));
+
+    let mut parsed = SdMessage::new();
+    assert!(parsed.deserialize(&message.serialize()));
+    let entry = parsed.get_entries()[0].as_entry();
+    assert_eq!(entry.get_index1(), 255);
+    assert_eq!(entry.get_num_opts1(), 2);
+    assert!(parsed.entry_references_endpoint_outside_subnet(entry, &config));
+
+    let net = Arc::new(MulticastFake::new());
+    let client = SdClient::with_transport(&config, net.clone());
+    assert!(client.initialize());
+    deliver_sd(&net, message, &Endpoint::new(b"198.51.100.9", 40000));
+    assert!(client.get_available_services(0x1234).is_empty());
+    client.shutdown();
+}
+
+fn offer_with_endpoint_in_second_run(service_id: u16, address: &[u8]) -> ByteBuffer {
+    let mut offer = offer_1234_at(0);
+    offer.set_service_id(service_id);
+    offer.set_index2(1);
+    offer.set_num_opts2(1);
+    let mut message = unicast_sd_message();
+    assert!(message.add_entry(offer));
+    assert!(message.add_option(ipv4_endpoint(address)));
+    prepend_unknown_option(&message.serialize())
+}
+
+/// TC_SD_SUBNET_SECOND_RUN. Tests REQ_SD_240, REQ_SD_241, REQ_SD_357.
+///
+/// An unknown option in run 1 does not hide an endpoint that lives in run 2. An
+/// off-subnet endpoint in run 2 is still rejected.
+#[test]
+fn sd_subnet_check_endpoint_in_second_run() {
+    let config = subnet_sd_config();
+    let in_subnet = offer_with_endpoint_in_second_run(0x1234, b"192.0.2.40");
+    let mut parsed_in = SdMessage::new();
+    assert!(parsed_in.deserialize(&in_subnet));
+    let in_entry = parsed_in.get_entries()[0].as_entry();
+    assert_eq!(in_entry.get_index1(), 0);
+    assert_eq!(in_entry.get_num_opts1(), 1);
+    assert_eq!(in_entry.get_index2(), 1);
+    assert_eq!(in_entry.get_num_opts2(), 1);
+    assert!(parsed_in.option_at_wire_index(0).is_none());
+    let Some(SdOptionStorage::IPv4Endpoint(selected_ep)) = parsed_in.option_at_wire_index(1) else {
+        panic!("wire index 1 is not an IPv4 endpoint");
+    };
+    assert_eq!(selected_ep.get_ipv4_address_string(), b"192.0.2.40");
+    assert_eq!(selected_ep.get_port(), 30509);
+    assert!(!parsed_in.entry_references_endpoint_outside_subnet(in_entry, &config));
+
+    let outside = offer_with_endpoint_in_second_run(0x1235, b"198.51.100.9");
+    let mut parsed_out = SdMessage::new();
+    assert!(parsed_out.deserialize(&outside));
+    let out_entry = parsed_out.get_entries()[0].as_entry();
+    assert!(parsed_out.entry_references_endpoint_outside_subnet(out_entry, &config));
+
+    let net = Arc::new(MulticastFake::new());
+    let client = SdClient::with_transport(&config, net.clone());
+    assert!(client.initialize());
+    deliver_sd_bytes(&net, in_subnet, &Endpoint::new(b"192.0.2.8", 40000));
+    let installed = client.get_available_services(0x1234);
+    assert_eq!(installed.len(), 1);
+    assert_eq!(installed[0].ip_address, b"192.0.2.40");
+    assert_eq!(installed[0].port, 30509);
+
+    deliver_sd_bytes(&net, outside, &Endpoint::new(b"198.51.100.9", 40000));
+    assert!(client.get_available_services(0x1235).is_empty());
+    let still_installed = client.get_available_services(0x1234);
+    assert_eq!(still_installed.len(), 1);
+    assert_eq!(still_installed[0].ip_address, b"192.0.2.40");
+    assert_eq!(still_installed[0].port, 30509);
+    client.shutdown();
 }

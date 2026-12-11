@@ -32,7 +32,8 @@ use crate::sd_message::{
 use crate::sd_session_state::SdSessionState;
 use crate::sd_types::{
     EntryType, InitialDataDelivery, OfferedEventGroup, SdConfig, ServiceInstance,
-    pick_initial_wait_ms, sd_repetition_interval, sd_repetition_phase_done,
+    pick_initial_wait_ms, sd_address_in_configured_subnet, sd_repetition_interval,
+    sd_repetition_phase_done,
 };
 
 /// The transport configuration SD uses: the port is shared, and multicast goes out of
@@ -686,14 +687,23 @@ impl SdServerImpl {
     /// Implements REQ_SD_300, REQ_SD_312, REQ_SD_818, REQ_SD_1084, REQ_SD_343.
     /// Satisfies feat_req_someipsd_1084, feat_req_someipsd_1151.
     fn process_sd_entries(&self, message: &SdMessage, sender: &Endpoint, via_multicast: bool) {
-        let sd_endpoint =
-            if sender.is_ipv6() { message.ipv6_sd_endpoint() } else { message.ipv4_sd_endpoint() };
+        let sd_endpoint = if sender.is_ipv6() {
+            message.ipv6_sd_endpoint()
+        } else {
+            message
+                .ipv4_sd_endpoint()
+                .filter(|(sd_address, _)| sd_address_in_configured_subnet(&self.config, sd_address))
+        };
         let reply_to = match sd_endpoint {
             Some((sd_address, sd_port)) => Endpoint::new(&sd_address, sd_port),
             None => sender.clone(),
         };
 
         for entry_var in message.get_entries() {
+            if message.entry_references_endpoint_outside_subnet(entry_var.as_entry(), &self.config)
+            {
+                continue;
+            }
             match (entry_var.as_entry().get_type(), entry_var) {
                 (EntryType::FIND_SERVICE, SdEntryStorage::Service(se)) => {
                     self.handle_find_service(se, &reply_to);
@@ -784,17 +794,17 @@ impl SdServerImpl {
         let mut have_event_endpoint = false;
         let mut has_conflicting_options = false;
 
-        let options = message.get_options();
+        // Entry indexes are wire indexes. A skipped option must not make the next stored
+        // option look like the one the entry named.
         let runs = [
             (subscription_entry.get_index1(), subscription_entry.get_num_opts1()),
             (subscription_entry.get_index2(), subscription_entry.get_num_opts2()),
         ];
         'runs: for (index, run) in runs {
             for i in 0..usize::from(run) {
-                let Some(option) = options.get(usize::from(index) + i) else {
-                    break;
-                };
-                let SdOptionStorage::IPv4Endpoint(ep) = option else {
+                let Some(SdOptionStorage::IPv4Endpoint(ep)) =
+                    message.option_at_wire_index(usize::from(index) + i)
+                else {
                     continue;
                 };
                 let proto = ep.get_protocol();

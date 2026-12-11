@@ -20,7 +20,9 @@ use opensomeip_platform::console;
 use opensomeip_platform::containers::{String, Vector};
 use opensomeip_platform::net;
 
-use crate::sd_types::{EntryType, OptionType, SdSessionIdCounter};
+use crate::sd_types::{
+    EntryType, OptionType, SdConfig, SdSessionIdCounter, sd_address_in_configured_subnet,
+};
 
 /// What every entry starts with: the fields of the C++ `SdEntry` base class.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1079,6 +1081,8 @@ pub struct SdMessage {
     /// Wire indexes of type 0x26 options. A run is an 8-bit index plus a 4-bit count,
     /// so it can reach index 269.
     ipv6_sd_endpoint_wire_bits: [u64; 5],
+    /// Wire index of each stored option. Unknown options are absent.
+    option_wire_indices: Vector<u16>,
     entries: Vector<SdEntryStorage>,
     options: Vector<SdOptionStorage>,
 }
@@ -1101,6 +1105,7 @@ impl SdMessage {
             ipv4_sd_endpoint_wire_bits: [0; 4],
             ipv6_sd_endpoint_wire_first: false,
             ipv6_sd_endpoint_wire_bits: [0; 5],
+            option_wire_indices: Vector::new(),
             entries: Vector::new(),
             options: Vector::new(),
         }
@@ -1207,6 +1212,7 @@ impl SdMessage {
         self.ipv4_sd_endpoint_wire_bits = [0; 4];
         self.ipv6_sd_endpoint_wire_first = false;
         self.ipv6_sd_endpoint_wire_bits = [0; 5];
+        self.option_wire_indices.clear();
 
         if data.len() < 12 {
             return false;
@@ -1328,6 +1334,7 @@ impl SdMessage {
                         return false;
                     }
                     offset += 3 + option_len;
+                    self.note_option_wire_index(wire_index);
                     wire_index = wire_index.saturating_add(1);
                     continue;
                 }
@@ -1336,6 +1343,7 @@ impl SdMessage {
                 return false;
             };
             self.options.push(option);
+            self.note_option_wire_index(wire_index);
             wire_index = wire_index.saturating_add(1);
         }
 
@@ -1444,6 +1452,63 @@ impl SdMessage {
                 .map_while(|pos| self.options.get(pos))
                 .any(|option| matches!(option, SdOptionStorage::IPv4SdEndpoint(_)))
         })
+    }
+
+    /// Records `wire_index` for the option deserialize stored last, if it has none yet.
+    fn note_option_wire_index(&mut self, wire_index: u16) {
+        if self.options.len() > self.option_wire_indices.len() {
+            self.option_wire_indices.push(wire_index);
+        }
+    }
+
+    /// Stored option referenced by a wire index.
+    ///
+    /// After deserialize, `wire` counts every option on the wire, including ones that
+    /// were not stored. A message that was not deserialized uses the storage position.
+    /// `None` when that index has no stored option.
+    pub fn option_at_wire_index(&self, wire: usize) -> Option<&SdOptionStorage> {
+        if self.option_wire_index_valid {
+            return self
+                .option_wire_indices
+                .iter()
+                .zip(&self.options)
+                .find(|(index, _)| usize::from(**index) == wire)
+                .map(|(_, option)| option);
+        }
+        self.options.get(wire)
+    }
+
+    /// True when a referenced endpoint or SD endpoint is outside the subnet.
+    ///
+    /// Prefix 0 never matches. Only IPv4 endpoint and IPv4 SD endpoint options are
+    /// checked. The entry index is the wire index, and a run is checked through its
+    /// last position, including indexes above 255.
+    ///
+    /// Implements REQ_SD_357.
+    pub fn entry_references_endpoint_outside_subnet(
+        &self,
+        entry: &dyn SdEntry,
+        config: &SdConfig,
+    ) -> bool {
+        if config.sd_subnet_prefix == 0 {
+            return false;
+        }
+        let run_outside = |index: u8, count: u8| {
+            (0..usize::from(count)).any(|i| {
+                let address = match self.option_at_wire_index(usize::from(index) + i) {
+                    Some(SdOptionStorage::IPv4Endpoint(endpoint)) => {
+                        endpoint.get_ipv4_address_string()
+                    }
+                    Some(SdOptionStorage::IPv4SdEndpoint(sd_endpoint)) => {
+                        sd_endpoint.get_ipv4_address_string()
+                    }
+                    _ => return false,
+                };
+                !sd_address_in_configured_subnet(config, &address)
+            })
+        };
+        run_outside(entry.get_index1(), entry.get_num_opts1())
+            || run_outside(entry.get_index2(), entry.get_num_opts2())
     }
 
     /// First-on-the-wire IPv6 SD Endpoint Option, if it can be used: its address and

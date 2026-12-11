@@ -38,6 +38,7 @@ use crate::sd_session_state::SdSessionState;
 use crate::sd_types::{
     EntryType, EventGroupSubscription, FindServiceCallback, SdConfig, ServiceAvailableCallback,
     ServiceInstance, ServiceUnavailableCallback, SubscriptionState, pick_initial_wait_ms,
+    sd_address_in_configured_subnet,
 };
 
 /// Bound equals max eventgroup subscriptions so a peer cannot grow membership tracking
@@ -1017,8 +1018,13 @@ impl SdClientImpl {
         // second offer in the same datagram looking like a session reuse. The same
         // record clears every cached service on that endpoint, so a SubscribeAck or a
         // later offer does not have to rediscover the reboot.
-        let sd_endpoint =
-            if sender.is_ipv6() { message.ipv6_sd_endpoint() } else { message.ipv4_sd_endpoint() };
+        let sd_endpoint = if sender.is_ipv6() {
+            message.ipv6_sd_endpoint()
+        } else {
+            message
+                .ipv4_sd_endpoint()
+                .filter(|(sd_address, _)| sd_address_in_configured_subnet(&self.config, sd_address))
+        };
         let sd_peer = match sd_endpoint {
             Some((sd_address, sd_port)) => Endpoint::new(&sd_address, sd_port),
             None => sender.clone(),
@@ -1050,6 +1056,10 @@ impl SdClientImpl {
         }
 
         for entry_var in message.get_entries() {
+            if message.entry_references_endpoint_outside_subnet(entry_var.as_entry(), &self.config)
+            {
+                continue;
+            }
             match (entry_var.as_entry().get_type(), entry_var) {
                 (EntryType::OFFER_SERVICE, SdEntryStorage::Service(se)) => {
                     if se.get_ttl() == 0 {
@@ -1098,19 +1108,22 @@ impl SdClientImpl {
         };
 
         // Extract the application endpoint. An entry that references an SD Endpoint
-        // Option is ignored for this address; 0x24 and 0x26 are not service ports.
+        // Option is ignored for this address; 0x24 and 0x26 are not service ports. Both
+        // runs are wire indexes. Run 1 wins. Run 2 supplies the endpoint when run 1 does
+        // not hold one, including when run 1 is a skipped option.
         if !message.entry_references_ipv4_sd_endpoint(entry)
             && !message.entry_references_ipv6_sd_endpoint(entry)
         {
-            let endpoint = message
-                .get_options()
-                .iter()
-                .skip(usize::from(entry.get_index1()))
-                .take(usize::from(entry.get_num_opts1()))
-                .find_map(|option| match option {
-                    SdOptionStorage::IPv4Endpoint(ep) => Some(ep),
-                    _ => None,
-                });
+            let first_ipv4 = |index: u8, count: u8| {
+                (0..usize::from(count)).find_map(|i| {
+                    match message.option_at_wire_index(usize::from(index) + i) {
+                        Some(SdOptionStorage::IPv4Endpoint(ep)) => Some(ep),
+                        _ => None,
+                    }
+                })
+            };
+            let endpoint = first_ipv4(entry.get_index1(), entry.get_num_opts1())
+                .or_else(|| first_ipv4(entry.get_index2(), entry.get_num_opts2()));
             if let Some(ep) = endpoint {
                 instance.ip_address = ep.get_ipv4_address_string();
                 instance.port = ep.get_port();
