@@ -2160,3 +2160,37 @@ fn process_segment_returns_header() {
     assert_eq!(svc, 0xAAAA);
     assert_eq!(mtd, 0xBBBB);
 }
+
+/// TC_TP_PAYLOAD_64K.
+///
+/// Reassembly of a payload above 65535 stays valid under TpConfig.
+#[test]
+fn reassembled_payload_above_64_kib_is_valid() {
+    const K_PAYLOAD: usize = 65536;
+    let mut config = config();
+    config.max_segment_size = 4096;
+    config.max_single_datagram_size = 1416;
+    config.max_message_size = 1_000_000;
+
+    let mut message = message(0x1234, 0x0001, 0x0001, 0x0001);
+    message.set_payload(vec![0xAB; K_PAYLOAD]);
+    assert!(message.is_valid());
+
+    let manager = TpManager::new(config);
+    assert!(manager.initialize());
+    let mut segments = TpSegmentVector::new();
+    assert_eq!(manager.segment_and_serialize(&message, &mut segments), TpResult::SUCCESS);
+    assert!(segments.len() > 1);
+
+    let mut complete = Message::new();
+    let mut finished = false;
+    for segment in &segments {
+        finished = ingest(&manager, &segment.payload, &mut complete);
+    }
+    assert!(finished);
+    assert!(!complete.uses_tp());
+    assert_eq!(complete.get_payload().len(), K_PAYLOAD);
+    assert_eq!(complete.get_payload()[0], 0xAB);
+    assert_eq!(complete.get_payload()[K_PAYLOAD - 1], 0xAB);
+    assert!(complete.is_valid());
+}
