@@ -1,7 +1,8 @@
 // Copyright 2026 Mist Tecnologia LTDA. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 //
-// Ported from include/sd/sd_types.h and the timing functions of src/sd/sd_message.cpp,
+// Ported from include/sd/sd_types.h and the timing and subnet functions of
+// src/sd/sd_message.cpp,
 // Copyright (c) 2025 Vinicius Tadeu Zein.
 
 //! The types of SOME/IP Service Discovery, ported from `sd/sd_types.h`.
@@ -11,6 +12,7 @@ use alloc::vec::Vec;
 use core::time::Duration;
 
 use opensomeip_platform::containers::{String, Vector};
+use opensomeip_platform::net;
 use opensomeip_platform::thread::{Locked, ThreadId, this_thread};
 use opensomeip_platform::time::{Instant, steady_now};
 use opensomeip_transport::Endpoint;
@@ -183,6 +185,11 @@ pub struct SdConfig {
     /// Minimum wall-clock spacing between re-attempts. SD periodic loops tick faster
     /// than a link typically comes up, so attempts are spaced by time.
     pub multicast_rejoin_interval: Duration,
+    /// IPv4 subnet for endpoint and SD-endpoint checks. Prefix 0 leaves the check off
+    /// so existing deployments keep accepting every address.
+    pub sd_subnet_address: String,
+    /// The prefix length of `sd_subnet_address`, 1-32, or 0 for no check.
+    pub sd_subnet_prefix: u8,
 }
 
 impl Default for SdConfig {
@@ -205,8 +212,33 @@ impl Default for SdConfig {
             initial_delay_override_ms: 0,
             multicast_rejoin_max_attempts: 5,
             multicast_rejoin_interval: Duration::from_millis(1000),
+            sd_subnet_address: String::new(),
+            sd_subnet_prefix: 0,
         }
     }
+}
+
+/// True when the SD subnet check is off, or when `address` is inside it.
+///
+/// Prefix 0 means the check is not configured. A configured check compares IPv4
+/// addresses with the prefix mask from feat_req_someipsd_1136.
+///
+/// Implements REQ_SD_357.
+pub fn sd_address_in_configured_subnet(config: &SdConfig, address: &[u8]) -> bool {
+    if config.sd_subnet_prefix == 0 {
+        return true;
+    }
+    if config.sd_subnet_prefix > 32 {
+        return false;
+    }
+    let (Some(subnet), Some(candidate)) =
+        (net::inet_pton(&config.sd_subnet_address), net::inet_pton(address))
+    else {
+        return false;
+    };
+    // The prefix is 1..32, so the shift stays below 32.
+    let mask = u32::MAX << (32 - u32::from(config.sd_subnet_prefix));
+    (u32::from_be(subnet) & mask) == (u32::from_be(candidate) & mask)
 }
 
 /// The C++ keeps the generator's state in a `thread_local`, so each thread draws its
