@@ -36,11 +36,14 @@ use opensomeip_platform::net;
 use opensomeip_sd::sd_client::set_replay_before_commit_hook;
 use opensomeip_sd::{
     EntryType, EventGroupEntry, FindServiceCallback, IPv4EndpointOption, IPv4MulticastOption,
-    IPv4SdEndpointOption, InitialDataDelivery, MulticastState, SdClient, SdConfig, SdEntry,
-    SdEntryStorage, SdMessage, SdOptionStorage, SdServer, SdSessionState, ServiceAvailableCallback,
-    ServiceEntry, ServiceInstance, SubscriptionState,
+    IPv4SdEndpointOption, IPv6SdEndpointOption, InitialDataDelivery, MulticastState, SdClient,
+    SdConfig, SdEntry, SdEntryStorage, SdMessage, SdOptionStorage, SdServer, SdSessionState,
+    ServiceAvailableCallback, ServiceEntry, ServiceInstance, SubscriptionState,
+    canonical_ipv6_address,
 };
-use opensomeip_someip::{Message, RequestId, SOMEIP_SD_CLIENT_ID, SOMEIP_SD_INTERFACE_VERSION};
+use opensomeip_someip::{
+    Message, MessagePtr, RequestId, SOMEIP_SD_CLIENT_ID, SOMEIP_SD_INTERFACE_VERSION,
+};
 use opensomeip_transport::{
     Endpoint, IMulticastTransport, ITransport, TransportProtocol, UdpTransport, UdpTransportConfig,
 };
@@ -2457,6 +2460,256 @@ fn find_offer_uses_ipv4_sd_endpoint() {
     assert_eq!(service, 0x1234);
     assert!(ttl > 0);
     assert!(!at_source);
+}
+
+fn ipv6_bytes_2001_db8_10() -> [u8; 16] {
+    [0x20, 0x01, 0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10]
+}
+
+const IPV6_TEXT_2001_DB8_10: &[u8] = b"2001:0db8:0000:0000:0000:0000:0000:0010";
+
+/// An IPv6 SD Endpoint Option for UDP at `port` on 2001:db8::10.
+fn ipv6_sd_endpoint_option(port: u16) -> IPv6SdEndpointOption {
+    let mut option = IPv6SdEndpointOption::new();
+    option.set_ipv6_address(&ipv6_bytes_2001_db8_10());
+    option.set_port(port);
+    option.set_protocol(0x11);
+    option
+}
+
+fn sd_notification(sd_msg: SdMessage, session_id: u16) -> MessagePtr {
+    Arc::new(wrap_sd_message(sd_msg, session_id))
+}
+
+fn quiet_sd_config() -> SdConfig {
+    let mut config = SdConfig::default();
+    config.has_initial_delay_override = true;
+    config.initial_delay_override_ms = 600000;
+    config.cyclic_offer = ms(600000);
+    config.unicast_address = b"192.0.2.20".to_vec();
+    config
+}
+
+/// An Offer of 0x1234/0x0001 whose service endpoint is 192.0.2.40:30509, the option at
+/// `index1`.
+fn offer_192_0_2_40(index1: u8, minor_version: u32) -> (ServiceEntry, IPv4EndpointOption) {
+    let mut service_ep = IPv4EndpointOption::new();
+    service_ep.set_ipv4_address_from_string(b"192.0.2.40");
+    service_ep.set_port(30509);
+    service_ep.set_protocol(0x11);
+    let mut offer = ServiceEntry::new(EntryType::OFFER_SERVICE);
+    offer.set_service_id(0x1234);
+    offer.set_instance_id(0x0001);
+    offer.set_major_version(1);
+    offer.set_minor_version(minor_version);
+    offer.set_ttl(30);
+    offer.set_index1(index1);
+    offer.set_num_opts1(1);
+    (offer, service_ep)
+}
+
+/// A Find for 0x1234/0x0001, major 1.
+fn find_1234() -> ServiceEntry {
+    let mut find = ServiceEntry::new(EntryType::FIND_SERVICE);
+    find.set_service_id(0x1234);
+    find.set_instance_id(0x0001);
+    find.set_major_version(1);
+    find.set_ttl(3);
+    find
+}
+
+/// TC_SD_026_FIND. Tests REQ_SD_123, feat_req_someipsd_1100.
+///
+/// An IPv6 Find is answered at 0x26. An IPv4 Find keeps the datagram source.
+#[test]
+fn find_offer_uses_ipv6_sd_endpoint() {
+    let net = Arc::new(MulticastFake::new());
+    let server = SdServer::with_transport(&quiet_sd_config(), net.clone());
+    assert!(server.initialize());
+    let mut svc = ServiceInstance::new(0x1234, 0x0001, 1, 0);
+    svc.ttl_seconds = 30;
+    assert!(server.offer_service(&svc, b"192.0.2.40:30509", b"", &[]));
+
+    let mut find = find_1234();
+    find.set_num_opts1(0);
+    let mut sd_msg = SdMessage::new();
+    sd_msg.set_reboot(true);
+    sd_msg.set_unicast(true);
+    assert!(sd_msg.add_entry(find));
+    assert!(sd_msg.add_option(ipv6_sd_endpoint_option(30491)));
+
+    let sender = Endpoint::new(b"2001:db8::9", 41000);
+    let listener = net.listener();
+    assert!(listener.is_some());
+    listener.unwrap().on_message_received(sd_notification(sd_msg, 1), &sender);
+
+    let destinations = net.destinations();
+    let to_option = destinations
+        .iter()
+        .any(|dest| dest.get_address() == IPV6_TEXT_2001_DB8_10 && dest.get_port() == 30491);
+    let to_source = destinations.iter().any(|dest| {
+        dest.get_address() == sender.get_address() && dest.get_port() == sender.get_port()
+    });
+    assert!(to_option);
+    assert!(!to_source);
+
+    let v4_net = Arc::new(MulticastFake::new());
+    let v4_server = SdServer::with_transport(&quiet_sd_config(), v4_net.clone());
+    assert!(v4_server.initialize());
+    assert!(v4_server.offer_service(&svc, b"192.0.2.40:30509", b"", &[]));
+    let mut v4_msg = SdMessage::new();
+    v4_msg.set_reboot(true);
+    v4_msg.set_unicast(true);
+    assert!(v4_msg.add_entry(find_1234()));
+    assert!(v4_msg.add_option(ipv6_sd_endpoint_option(30491)));
+    let v4_sender = Endpoint::new(b"192.0.2.8", 40001);
+    v4_net.listener().unwrap().on_message_received(sd_notification(v4_msg, 1), &v4_sender);
+    let v4_destinations = v4_net.destinations();
+    let v4_to_source = v4_destinations.iter().any(|dest| {
+        dest.get_address() == v4_sender.get_address() && dest.get_port() == v4_sender.get_port()
+    });
+    let v4_to_option = v4_destinations.iter().any(|dest| dest.get_port() == 30491);
+    assert!(v4_to_source);
+    assert!(!v4_to_option);
+    server.shutdown();
+    v4_server.shutdown();
+}
+
+/// TC_SD_026_REBOOT. Tests REQ_SD_123, feat_req_someipsd_1100, feat_req_someipsd_1113.
+///
+/// 0x26 selects the reboot channel and does not replace the service endpoint.
+#[test]
+fn ipv6_sd_endpoint_selects_reboot_channel() {
+    let net = Arc::new(MulticastFake::new());
+    let client = SdClient::with_transport(&quiet_sd_config(), net.clone());
+    assert!(client.initialize());
+    let unavailable = Arc::new(AtomicI32::new(0));
+    let counter = unavailable.clone();
+    assert!(client.subscribe_service(
+        0x1234,
+        ignore_instance(),
+        Some(Arc::new(move |_: &ServiceInstance| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        })),
+    ));
+
+    let (offer, service_ep) = offer_192_0_2_40(1, 2);
+    let mut sd_msg = SdMessage::new();
+    sd_msg.set_reboot(true);
+    sd_msg.set_unicast(true);
+    assert!(sd_msg.add_entry(offer));
+    assert!(sd_msg.add_option(ipv6_sd_endpoint_option(30491)));
+    assert!(sd_msg.add_option(service_ep));
+
+    let listener = net.listener();
+    assert!(listener.is_some());
+    let listener = listener.unwrap();
+    listener.on_message_received(sd_notification(sd_msg, 1), &Endpoint::new(b"2001:db8::1", 41000));
+
+    let available = client.get_available_services(0x1234);
+    assert_eq!(available.len(), 1);
+    assert_eq!(available[0].ip_address, b"192.0.2.40");
+    assert_eq!(available[0].port, 30509);
+    assert_eq!(unavailable.load(Ordering::SeqCst), 0);
+
+    assert!(client.subscribe_eventgroup(0x1234, 0x0001, 0x0001));
+    let destinations = net.destinations();
+    assert!(!destinations.is_empty());
+    assert_eq!(destinations.last().unwrap().get_address(), IPV6_TEXT_2001_DB8_10);
+    assert_eq!(destinations.last().unwrap().get_port(), 30491);
+
+    let (reboot_offer, service_again) = offer_192_0_2_40(1, 2);
+    let mut reboot_msg = SdMessage::new();
+    reboot_msg.set_reboot(true);
+    reboot_msg.set_unicast(true);
+    assert!(reboot_msg.add_entry(reboot_offer));
+    assert!(reboot_msg.add_option(ipv6_sd_endpoint_option(30491)));
+    assert!(reboot_msg.add_option(service_again));
+    listener
+        .on_message_received(sd_notification(reboot_msg, 1), &Endpoint::new(b"2001:db8::2", 41001));
+    assert_eq!(unavailable.load(Ordering::SeqCst), 1);
+    client.shutdown();
+}
+
+/// TC_SD_026_CANON. Tests REQ_SD_123.
+///
+/// A compressed source and the same address in 0x26 are one reboot channel.
+#[test]
+fn ipv6_sd_endpoint_canonical_reboot_channel() {
+    let net = Arc::new(MulticastFake::new());
+    let client = SdClient::with_transport(&quiet_sd_config(), net.clone());
+    assert!(client.initialize());
+    let unavailable = Arc::new(AtomicI32::new(0));
+    let counter = unavailable.clone();
+    assert!(client.subscribe_service(
+        0x1234,
+        ignore_instance(),
+        Some(Arc::new(move |_: &ServiceInstance| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        })),
+    ));
+
+    let (offer, service_ep) = offer_192_0_2_40(0, 0);
+    let mut first = SdMessage::new();
+    first.set_reboot(true);
+    first.set_unicast(true);
+    assert!(first.add_entry(offer));
+    assert!(first.add_option(service_ep));
+    let compressed = Endpoint::new(b"2001:db8::10", 30491);
+    let listener = net.listener();
+    assert!(listener.is_some());
+    let listener = listener.unwrap();
+    listener.on_message_received(sd_notification(first, 1), &compressed);
+    assert_eq!(unavailable.load(Ordering::SeqCst), 0);
+
+    let (reboot_offer, service_again) = offer_192_0_2_40(1, 0);
+    let mut second = SdMessage::new();
+    second.set_reboot(true);
+    second.set_unicast(true);
+    assert!(second.add_entry(reboot_offer));
+    assert!(second.add_option(ipv6_sd_endpoint_option(30491)));
+    assert!(second.add_option(service_again));
+    listener.on_message_received(sd_notification(second, 1), &compressed);
+    assert_eq!(unavailable.load(Ordering::SeqCst), 1);
+    client.shutdown();
+}
+
+/// TC_SD_026_SESSION. Tests REQ_SD_123.
+///
+/// Compressed and expanded spellings of one IPv6 peer share a unicast session.
+#[test]
+fn ipv6_sd_endpoint_shares_unicast_session() {
+    assert_eq!(canonical_ipv6_address(b"2001:db8::10"), IPV6_TEXT_2001_DB8_10);
+    assert_eq!(canonical_ipv6_address(IPV6_TEXT_2001_DB8_10), IPV6_TEXT_2001_DB8_10);
+    assert_eq!(canonical_ipv6_address(b"192.0.2.20"), b"192.0.2.20");
+
+    let net = Arc::new(MulticastFake::new());
+    let server = SdServer::with_transport(&quiet_sd_config(), net.clone());
+    assert!(server.initialize());
+    let mut svc = ServiceInstance::new(0x1234, 0x0001, 1, 0);
+    svc.ttl_seconds = 30;
+    assert!(server.offer_service(&svc, b"192.0.2.40:30509", b"", &[]));
+    let before = net.messages().len();
+
+    let mut first = SdMessage::new();
+    first.set_reboot(true);
+    first.set_unicast(true);
+    assert!(first.add_entry(find_1234()));
+    let sender = Endpoint::new(b"2001:db8::10", 30491);
+    net.listener().unwrap().on_message_received(sd_notification(first, 1), &sender);
+
+    let mut second = SdMessage::new();
+    second.set_reboot(true);
+    second.set_unicast(true);
+    assert!(second.add_entry(find_1234()));
+    assert!(second.add_option(ipv6_sd_endpoint_option(30491)));
+    net.listener().unwrap().on_message_received(sd_notification(second, 2), &sender);
+
+    let messages = net.messages();
+    assert!(messages.len() >= before + 2);
+    assert_eq!(messages[before].get_session_id(), 1);
+    assert_eq!(messages[before + 1].get_session_id(), 2);
+    server.shutdown();
 }
 
 /// TC_SD_024_SUB. Tests REQ_SD_1084, REQ_SD_343, feat_req_someipsd_1084,

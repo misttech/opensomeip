@@ -31,7 +31,7 @@ use opensomeip_transport::{
 use crate::multicast_membership::{MulticastMembership, MulticastRejoinConfig, MulticastState};
 use crate::sd_message::{
     EventGroupEntry, IPv4EndpointOption, SdEntry, SdEntryStorage, SdMessage, SdOptionStorage,
-    ServiceEntry, sd_reboot_detected,
+    ServiceEntry, canonical_ipv6_address, sd_reboot_detected,
 };
 use crate::sd_server::make_sd_transport_config;
 use crate::sd_session_state::SdSessionState;
@@ -431,7 +431,7 @@ struct Memberships {
 }
 
 fn sd_channel_key(address: &[u8], port: u16) -> String {
-    let mut key = address.to_vec();
+    let mut key = canonical_ipv6_address(address);
     key.push(b':');
     key.extend_from_slice(alloc::format!("{port}").as_bytes());
     key
@@ -1017,7 +1017,9 @@ impl SdClientImpl {
         // second offer in the same datagram looking like a session reuse. The same
         // record clears every cached service on that endpoint, so a SubscribeAck or a
         // later offer does not have to rediscover the reboot.
-        let sd_peer = match message.ipv4_sd_endpoint() {
+        let sd_endpoint =
+            if sender.is_ipv6() { message.ipv6_sd_endpoint() } else { message.ipv4_sd_endpoint() };
+        let sd_peer = match sd_endpoint {
             Some((sd_address, sd_port)) => Endpoint::new(&sd_address, sd_port),
             None => sender.clone(),
         };
@@ -1095,9 +1097,11 @@ impl SdClientImpl {
             ..ServiceInstance::default()
         };
 
-        // Extract the application endpoint. An entry that references the IPv4 SD
-        // Endpoint Option is ignored for this address; 0x24 is not a service port.
-        if !message.entry_references_ipv4_sd_endpoint(entry) {
+        // Extract the application endpoint. An entry that references an SD Endpoint
+        // Option is ignored for this address; 0x24 and 0x26 are not service ports.
+        if !message.entry_references_ipv4_sd_endpoint(entry)
+            && !message.entry_references_ipv6_sd_endpoint(entry)
+        {
             let endpoint = message
                 .get_options()
                 .iter()
@@ -1209,7 +1213,7 @@ impl SdClientImpl {
     fn commit_unicast_send(&self, sd_message: &mut SdMessage, destination: &Endpoint) -> u16 {
         self.sessions.commit_unicast(
             sd_message,
-            destination.get_address(),
+            &canonical_ipv6_address(destination.get_address()),
             |sd_message, session_id| self.submit_sd(sd_message, session_id, destination),
         )
     }
