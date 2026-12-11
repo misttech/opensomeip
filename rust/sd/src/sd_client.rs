@@ -208,8 +208,11 @@ impl SdClient {
     /// Subscribe to event group.
     ///
     /// The eventgroup major version is the major version of the cached offer for this
-    /// service instance. Returns true if the subscription request was sent, false on
-    /// error.
+    /// service instance. The IPv4 endpoint option advertises this client's SD socket:
+    /// the configured unicast address and the SD transport's local port, protocol UDP
+    /// (0x11). A daemon that receives events on another UDP port uses
+    /// [`subscribe_eventgroup_to`](Self::subscribe_eventgroup_to). Returns true if the
+    /// subscription request was sent, false on error.
     pub fn subscribe_eventgroup(
         &self,
         service_id: u16,
@@ -217,6 +220,23 @@ impl SdClient {
         eventgroup_id: u16,
     ) -> bool {
         self.inner.subscribe_eventgroup(service_id, instance_id, eventgroup_id)
+    }
+
+    /// Subscribe to event group and name the UDP socket that receives events: the C++
+    /// overload that takes an event endpoint.
+    ///
+    /// The IPv4 endpoint option carries `event_endpoint`'s address and port, protocol
+    /// UDP (0x11). The port is the assigned event-socket port; port 0 is rejected and
+    /// nothing is stored. `event_endpoint` is the event socket, not the SD socket.
+    /// Returns true if the subscription request was sent, false on error.
+    pub fn subscribe_eventgroup_to(
+        &self,
+        service_id: u16,
+        instance_id: u16,
+        eventgroup_id: u16,
+        event_endpoint: &Endpoint,
+    ) -> bool {
+        self.inner.subscribe_eventgroup_to(service_id, instance_id, eventgroup_id, event_endpoint)
     }
 
     /// Unsubscribe from event group. Returns true if the unsubscription request was
@@ -417,6 +437,32 @@ fn sd_channel_key(address: &[u8], port: u16) -> String {
     key
 }
 
+/// Put back the subscription a failed replacement overwrote.
+///
+/// The caller holds the subscription lock. Erasing that record would also drop
+/// multicast ownership the peer still has, and a later StopSubscribe would name the
+/// cached offer major. A record inserted by this send has an empty multicast group, so
+/// erasing it releases nothing.
+fn restore_or_erase_subscription(
+    subscriptions: &mut BTreeMap<u64, EventGroupSubscription>,
+    key: u64,
+    prior: Option<EventGroupSubscription>,
+) {
+    match prior {
+        Some(prior) => subscriptions.insert(key, prior),
+        None => subscriptions.remove(&key),
+    };
+}
+
+static REPLAY_BEFORE_COMMIT_HOOK: Locked<Option<fn()>> = Locked::new(None);
+
+/// Test seam: `hook` runs during reboot replay, before each Subscribe is committed and
+/// without the subscription lock. `None` removes it.
+#[doc(hidden)]
+pub fn set_replay_before_commit_hook(hook: Option<fn()>) {
+    *REPLAY_BEFORE_COMMIT_HOOK.lock() = hook;
+}
+
 const fn make_service_key(service_id: u16, instance_id: u16) -> u64 {
     ((service_id as u64) << 16) | instance_id as u64
 }
@@ -540,11 +586,50 @@ impl SdClientImpl {
         true
     }
 
+    fn subscribe_eventgroup(&self, service_id: u16, instance_id: u16, eventgroup_id: u16) -> bool {
+        // This overload still advertises the SD socket. Callers that receive events
+        // elsewhere pass that socket to subscribe_eventgroup_to.
+        let sd_socket = Endpoint::new(
+            &self.config.unicast_address,
+            self.transport_session.get().get_local_endpoint().get_port(),
+        );
+        self.subscribe_eventgroup_to(service_id, instance_id, eventgroup_id, &sd_socket)
+    }
+
     /// Implements REQ_SD_120_E01, REQ_SD_123_E01, REQ_SD_211, REQ_SD_230, REQ_SD_231,
     /// REQ_SD_232, REQ_SD_234, REQ_SD_240, REQ_SD_241, REQ_SD_270, REQ_SD_818,
     /// REQ_SD_331. Satisfies feat_req_someipsd_818, feat_req_someipsd_322,
     /// feat_req_someipsd_1191, feat_req_someipsd_1192.
-    fn subscribe_eventgroup(&self, service_id: u16, instance_id: u16, eventgroup_id: u16) -> bool {
+    fn subscribe_eventgroup_to(
+        &self,
+        service_id: u16,
+        instance_id: u16,
+        eventgroup_id: u16,
+        event_endpoint: &Endpoint,
+    ) -> bool {
+        if !self.running() {
+            return false;
+        }
+        // The option is IPv4. An unencodable address would otherwise be sent as 0.0.0.0.
+        // Port 0 is an unbound socket. The server nacks it, so do not store it.
+        if !event_endpoint.is_ipv4() || event_endpoint.get_port() == 0 {
+            return false;
+        }
+        self.commit_eventgroup_subscribe(
+            service_id,
+            instance_id,
+            eventgroup_id,
+            Some(event_endpoint),
+        )
+    }
+
+    fn commit_eventgroup_subscribe(
+        &self,
+        service_id: u16,
+        instance_id: u16,
+        eventgroup_id: u16,
+        replacement: Option<&Endpoint>,
+    ) -> bool {
         if !self.running() {
             return false;
         }
@@ -570,48 +655,62 @@ impl SdClientImpl {
         // StopSubscribe names the subscription already stored. A newer offer must not
         // invent a second major for that stop entry.
         let mut stop_major = offered_major.unwrap_or(0);
-        let prior;
-        let subscribe_major;
-        {
-            let mut subscriptions = self.eventgroup_subscriptions.lock();
-            // Cap at membership bound so an admitted subscription cannot outgrow the
-            // memberships.
-            if subscriptions.len() >= MAX_MULTICAST_MEMBERSHIPS && !subscriptions.contains_key(&key)
-            {
-                return false;
-            }
-            let mut sub = EventGroupSubscription::new(service_id, instance_id, eventgroup_id);
-            sub.ttl_seconds = 3600;
-            sub.state = SubscriptionState::PENDING_ACK;
-            // Preserve prior multicast ownership across replay / resubscribe so a later
-            // ACK does not double-acquire the same group.
-            prior = subscriptions.get(&key).cloned();
-            if let Some(prior) = &prior {
-                stop_major = prior.major_version;
-                sub.multicast_group = prior.multicast_group.clone();
-                let ttl_alive = prior.ttl_seconds > 0
-                    && steady_now().duration_since(prior.timestamp)
-                        < Duration::from_secs(u64::from(prior.ttl_seconds));
-                // An active subscription is not asked for initial events again.
-                // Pending, rejected, requested (including post-reboot), and expired
-                // subscriptions do request them.
-                if prior.state == SubscriptionState::SUBSCRIBED && ttl_alive {
-                    request_initial = false;
-                } else if prior.state == SubscriptionState::PENDING_ACK && !peer_explicit {
-                    // A legacy server ignores the Initial Data Requested bit and treats
-                    // a repeated Subscribe as a renewal. Stop + Subscribe in the same
-                    // datagram makes the repetition a new subscription.
-                    legacy_missed_ack = true;
-                }
-            }
-            subscribe_major = match offered_major {
-                Some(major) => major,
-                None if prior.is_some() => stop_major,
-                None => return false,
-            };
-            sub.major_version = subscribe_major;
-            subscriptions.insert(key, sub);
+        // Offer state is taken above and released before this lock. commit_unicast_send
+        // then takes the session counters' lock and not this one. Holding this lock
+        // through the send keeps the endpoint option and the stored socket the same: a
+        // later subscribe waits, and a replay cannot transmit an endpoint it copied
+        // before that subscribe.
+        let mut subscriptions = self.eventgroup_subscriptions.lock();
+        // Cap at membership bound so an admitted subscription cannot outgrow the
+        // memberships.
+        if subscriptions.len() >= MAX_MULTICAST_MEMBERSHIPS && !subscriptions.contains_key(&key) {
+            return false;
         }
+        // Replay names the socket stored now. Marking requested makes the initial-data
+        // decision below ask for events after a reboot.
+        if replacement.is_none() {
+            let Some(existing) = subscriptions.get_mut(&key) else {
+                return false;
+            };
+            existing.state = SubscriptionState::REQUESTED;
+        }
+        let mut sub = EventGroupSubscription::new(service_id, instance_id, eventgroup_id);
+        sub.ttl_seconds = 3600;
+        sub.state = SubscriptionState::PENDING_ACK;
+        // Preserve prior multicast ownership across replay / resubscribe so a later ACK
+        // does not double-acquire the same group.
+        let prior = subscriptions.get(&key).cloned();
+        if let Some(stored) = &prior {
+            stop_major = stored.major_version;
+            sub.multicast_group = stored.multicast_group.clone();
+            let ttl_alive = stored.ttl_seconds > 0
+                && steady_now().duration_since(stored.timestamp)
+                    < Duration::from_secs(u64::from(stored.ttl_seconds));
+            // An active subscription is not asked for initial events again. Pending,
+            // rejected, requested (including post-reboot), and expired subscriptions do
+            // request them.
+            if stored.state == SubscriptionState::SUBSCRIBED && ttl_alive {
+                request_initial = false;
+            } else if stored.state == SubscriptionState::PENDING_ACK && !peer_explicit {
+                // A legacy server ignores the Initial Data Requested bit and treats a
+                // repeated Subscribe as a renewal. Stop + Subscribe in the same datagram
+                // makes the repetition a new subscription.
+                legacy_missed_ack = true;
+            }
+        }
+        sub.event_endpoint = match (replacement, &prior) {
+            (Some(replacement), _) => replacement.clone(),
+            (None, Some(stored)) => stored.event_endpoint.clone(),
+            (None, None) => return false,
+        };
+        let advertised = sub.event_endpoint.clone();
+        let subscribe_major = match offered_major {
+            Some(major) => major,
+            None if prior.is_some() => stop_major,
+            None => return false,
+        };
+        sub.major_version = subscribe_major;
+        subscriptions.insert(key, sub);
 
         let mut subscribe_entry = EventGroupEntry::new(EntryType::SUBSCRIBE_EVENTGROUP);
         subscribe_entry.set_service_id(service_id);
@@ -620,7 +719,15 @@ impl SdClientImpl {
         subscribe_entry.set_major_version(subscribe_major);
         subscribe_entry.set_ttl(3600);
         subscribe_entry.set_initial_data_requested(request_initial);
-        subscribe_entry.set_index1(0);
+
+        // A legacy StopSubscribe must name the socket already registered. When that
+        // socket changed, it is option 0 and the new Subscribe is option 1. An unchanged
+        // socket stays a single shared option.
+        let prior_endpoint = prior
+            .as_ref()
+            .map(|stored| stored.event_endpoint.clone())
+            .filter(|stored| legacy_missed_ack && *stored != advertised);
+        subscribe_entry.set_index1(if prior_endpoint.is_some() { 1 } else { 0 });
         subscribe_entry.set_num_opts1(1);
 
         let mut sd_message = SdMessage::new();
@@ -634,23 +741,30 @@ impl SdClientImpl {
             stop_entry.set_index1(0);
             stop_entry.set_num_opts1(1);
             if !sd_message.add_entry(stop_entry) {
-                self.restore_or_erase_subscription(key, prior);
+                restore_or_erase_subscription(&mut subscriptions, key, prior);
                 return false;
             }
         }
         if !sd_message.add_entry(subscribe_entry) {
-            self.restore_or_erase_subscription(key, prior);
+            restore_or_erase_subscription(&mut subscriptions, key, prior);
             return false;
         }
 
+        if let Some(prior_endpoint) = &prior_endpoint {
+            let mut prior_option = IPv4EndpointOption::new();
+            prior_option.set_ipv4_address_from_string(prior_endpoint.get_address());
+            prior_option.set_port(prior_endpoint.get_port());
+            prior_option.set_protocol(0x11); // UDP
+            sd_message.add_option(prior_option);
+        }
         let mut endpoint_option = IPv4EndpointOption::new();
-        endpoint_option.set_ipv4_address_from_string(&self.config.unicast_address);
-        endpoint_option.set_port(self.transport_session.get().get_local_endpoint().get_port());
+        endpoint_option.set_ipv4_address_from_string(advertised.get_address());
+        endpoint_option.set_port(advertised.get_port());
         endpoint_option.set_protocol(0x11); // UDP
         sd_message.add_option(endpoint_option);
 
         if self.commit_unicast_send(&mut sd_message, &sd_unicast) == 0 {
-            self.restore_or_erase_subscription(key, prior);
+            restore_or_erase_subscription(&mut subscriptions, key, prior);
             return false;
         }
         true
@@ -790,19 +904,6 @@ impl SdClientImpl {
         match self.transport_session.multicast() {
             Some(multicast) => multicast.leave_multicast_group(group),
             None => Result::NOT_IMPLEMENTED,
-        }
-    }
-
-    /// Put back the subscription a failed replacement overwrote.
-    ///
-    /// Erasing that record would also drop multicast ownership the peer still has, and
-    /// a later StopSubscribe would name the cached offer major.
-    fn restore_or_erase_subscription(&self, key: u64, prior: Option<EventGroupSubscription>) {
-        match prior {
-            Some(prior) => {
-                self.eventgroup_subscriptions.lock().insert(key, prior);
-            }
-            None => self.erase_eventgroup_subscription(key),
         }
     }
 
@@ -1250,22 +1351,29 @@ impl SdClientImpl {
         }
 
         // Replay the subscriptions.
-        let subs_to_renew: Vector<EventGroupSubscription> = {
-            let mut subscriptions = self.eventgroup_subscriptions.lock();
-            subscriptions
-                .values_mut()
-                .filter(|sub| {
-                    sub.service_id == instance.service_id && sub.instance_id == instance.instance_id
-                })
-                .map(|sub| {
-                    let before = sub.clone();
-                    sub.state = SubscriptionState::REQUESTED;
-                    before
-                })
-                .collect()
-        };
-        for sub in subs_to_renew {
-            self.subscribe_eventgroup(sub.service_id, sub.instance_id, sub.eventgroup_id);
+        let keys: Vector<u64> = self
+            .eventgroup_subscriptions
+            .lock()
+            .iter()
+            .filter(|(_, sub)| {
+                sub.service_id == instance.service_id && sub.instance_id == instance.instance_id
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        for key in keys {
+            // The hook runs before the Subscribe is committed and without the
+            // subscription lock, so it can store a newer event socket first.
+            let hook = *REPLAY_BEFORE_COMMIT_HOOK.lock();
+            if let Some(hook) = hook {
+                hook();
+            }
+            // None keeps the endpoint stored when this Subscribe is committed.
+            self.commit_eventgroup_subscribe(
+                (key >> 32) as u16,
+                ((key >> 16) & 0xFFFF) as u16,
+                (key & 0xFFFF) as u16,
+                None,
+            );
         }
     }
 }
