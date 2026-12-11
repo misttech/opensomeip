@@ -564,7 +564,7 @@ impl SdOption for IPv4EndpointOption {
         &self.header
     }
 
-    /// Implements REQ_SD_120, REQ_SD_123.
+    /// Implements REQ_SD_120.
     fn serialize(&self) -> ByteBuffer {
         serialize_ipv4_option(&self.header, self.ipv4_address, self.protocol, self.port)
     }
@@ -867,6 +867,18 @@ ipv6_option! {
 }
 
 ipv6_option! {
+    /// IPv6 SD Endpoint Option (Type 0x26, Length 0x0015).
+    ///
+    /// Same wire layout as the IPv6 Endpoint Option. The type marks the sender's SD
+    /// socket. It is not an application or event endpoint, and entries must not
+    /// reference it. The C++ derives it from IPv6EndpointOption; here the same macro
+    /// gives it the same methods.
+    ///
+    /// Implements REQ_SD_123. Satisfies feat_req_someipsd_1101.
+    IPv6SdEndpointOption, OptionType::IPV6_SD_ENDPOINT, 0
+}
+
+ipv6_option! {
     /// IPv6 Multicast Option (Type 0x16, Length 0x0015, UDP only).
     ///
     /// Implements REQ_SD_074, REQ_SD_235. Satisfies feat_req_someipsd_737,
@@ -998,7 +1010,7 @@ impl From<EventGroupEntry> for SdEntryStorage {
     }
 }
 
-/// An option of any kind: the C++ `std::variant` of the six options.
+/// An option of any kind: the C++ `std::variant` of the seven options.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub enum SdOptionStorage {
@@ -1007,6 +1019,7 @@ pub enum SdOptionStorage {
     IPv4SdEndpoint(IPv4SdEndpointOption),
     IPv4Multicast(IPv4MulticastOption),
     IPv6Endpoint(IPv6EndpointOption),
+    IPv6SdEndpoint(IPv6SdEndpointOption),
     IPv6Multicast(IPv6MulticastOption),
 }
 
@@ -1019,6 +1032,7 @@ impl SdOptionStorage {
             SdOptionStorage::IPv4SdEndpoint(option) => option,
             SdOptionStorage::IPv4Multicast(option) => option,
             SdOptionStorage::IPv6Endpoint(option) => option,
+            SdOptionStorage::IPv6SdEndpoint(option) => option,
             SdOptionStorage::IPv6Multicast(option) => option,
         }
     }
@@ -1040,6 +1054,7 @@ option_from! {
     IPv4SdEndpoint(IPv4SdEndpointOption),
     IPv4Multicast(IPv4MulticastOption),
     IPv6Endpoint(IPv6EndpointOption),
+    IPv6SdEndpoint(IPv6SdEndpointOption),
     IPv6Multicast(IPv6MulticastOption),
 }
 
@@ -1059,6 +1074,11 @@ pub struct SdMessage {
     /// Wire indexes of type 0x24 options. An entry index is 8 bits, so every index
     /// fits.
     ipv4_sd_endpoint_wire_bits: [u64; 4],
+    /// True when wire index 0 was an IPv6 SD Endpoint Option.
+    ipv6_sd_endpoint_wire_first: bool,
+    /// Wire indexes of type 0x26 options. A run is an 8-bit index plus a 4-bit count,
+    /// so it can reach index 269.
+    ipv6_sd_endpoint_wire_bits: [u64; 5],
     entries: Vector<SdEntryStorage>,
     options: Vector<SdOptionStorage>,
 }
@@ -1079,6 +1099,8 @@ impl SdMessage {
             option_wire_index_valid: false,
             ipv4_sd_endpoint_wire_first: false,
             ipv4_sd_endpoint_wire_bits: [0; 4],
+            ipv6_sd_endpoint_wire_first: false,
+            ipv6_sd_endpoint_wire_bits: [0; 5],
             entries: Vector::new(),
             options: Vector::new(),
         }
@@ -1183,6 +1205,8 @@ impl SdMessage {
         self.option_wire_index_valid = false;
         self.ipv4_sd_endpoint_wire_first = false;
         self.ipv4_sd_endpoint_wire_bits = [0; 4];
+        self.ipv6_sd_endpoint_wire_first = false;
+        self.ipv6_sd_endpoint_wire_bits = [0; 5];
 
         if data.len() < 12 {
             return false;
@@ -1275,6 +1299,26 @@ impl SdMessage {
                 OptionType::IPV4_MULTICAST => read_option::<IPv4MulticastOption>(data, &mut offset),
                 OptionType::IPV6_ENDPOINT => read_option::<IPv6EndpointOption>(data, &mut offset),
                 OptionType::IPV6_MULTICAST => read_option::<IPv6MulticastOption>(data, &mut offset),
+                OptionType::IPV6_SD_ENDPOINT => {
+                    let declared =
+                        usize::from(u16::from_be_bytes([data[offset], data[offset + 1]]));
+                    // Length, type, and the declared body must lie inside the options
+                    // array.
+                    if offset + 3 + declared > options_end {
+                        return false;
+                    }
+                    let option = read_option::<IPv6SdEndpointOption>(data, &mut offset);
+                    if option.is_some() {
+                        if wire_index == 0 {
+                            self.ipv6_sd_endpoint_wire_first = true;
+                        }
+                        if wire_index < IPV6_SD_ENDPOINT_WIRE_BITS {
+                            self.ipv6_sd_endpoint_wire_bits[usize::from(wire_index / 64)] |=
+                                1 << (wire_index % 64);
+                        }
+                    }
+                    option
+                }
                 _ => {
                     // Total option size = Length(2) + Type(1) + length_value where
                     // length_value includes Reserved(1) + option-specific data
@@ -1400,6 +1444,164 @@ impl SdMessage {
                 .map_while(|pos| self.options.get(pos))
                 .any(|option| matches!(option, SdOptionStorage::IPv4SdEndpoint(_)))
         })
+    }
+
+    /// First-on-the-wire IPv6 SD Endpoint Option, if it can be used: its address and
+    /// port.
+    ///
+    /// Wire position is the option array index before unsupported options are skipped.
+    /// A later 0x26 is ignored. UDP, a non-zero port, and a unicast address are
+    /// required. The unspecified address and multicast do not replace the datagram
+    /// source.
+    ///
+    /// Implements REQ_SD_123. Satisfies feat_req_someipsd_1100, feat_req_someipsd_1153,
+    /// feat_req_someipsd_1154.
+    pub fn ipv6_sd_endpoint(&self) -> Option<(String, u16)> {
+        // Only a type 0x26 at wire index 0 can replace the datagram source.
+        if !self.ipv6_sd_endpoint_wire_first {
+            return None;
+        }
+        let option = self.options.iter().find_map(|stored| match stored {
+            SdOptionStorage::IPv6SdEndpoint(option) => Some(option),
+            _ => None,
+        })?;
+        // SD rides UDP. A non-UDP, empty, unspecified, or multicast endpoint does not
+        // replace the datagram source.
+        if option.get_protocol() != 0x11 || option.get_port() == 0 {
+            return None;
+        }
+        let raw = option.get_ipv6_address();
+        if raw.iter().all(|byte| *byte == 0) || raw[0] == 0xFF {
+            return None;
+        }
+        let address = option.get_ipv6_address_string();
+        (!address.is_empty()).then(|| (address, option.get_port()))
+    }
+
+    /// True when an entry option run includes an IPv6 SD Endpoint Option.
+    ///
+    /// Implements REQ_SD_123. Satisfies feat_req_someipsd_1113.
+    pub fn entry_references_ipv6_sd_endpoint(&self, entry: &dyn SdEntry) -> bool {
+        let runs = [
+            (entry.get_index1(), entry.get_num_opts1()),
+            (entry.get_index2(), entry.get_num_opts2()),
+        ];
+        let positions =
+            |(index, count): (u8, u8)| (0..usize::from(count)).map(move |i| usize::from(index) + i);
+        if self.option_wire_index_valid {
+            let bits = &self.ipv6_sd_endpoint_wire_bits;
+            return runs.into_iter().any(|run| {
+                positions(run)
+                    .filter(|pos| *pos < usize::from(IPV6_SD_ENDPOINT_WIRE_BITS))
+                    .any(|pos| bits[pos / 64] & (1 << (pos % 64)) != 0)
+            });
+        }
+        // A run that reaches past the options ends there; the other run is still looked at.
+        runs.into_iter().any(|run| {
+            positions(run)
+                .map_while(|pos| self.options.get(pos))
+                .any(|option| matches!(option, SdOptionStorage::IPv6SdEndpoint(_)))
+        })
+    }
+}
+
+/// The wire indexes `ipv6_sd_endpoint_wire_bits` records: an 8-bit index plus a 4-bit
+/// count reaches 269.
+const IPV6_SD_ENDPOINT_WIRE_BITS: u16 = 270;
+
+fn hex_value(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// The 16 bytes of IPv6 text, compressed or not. The text ends at its first NUL, as
+/// the C++ reads a C string.
+fn parse_ipv6_text(text: &[u8]) -> Option<[u8; 16]> {
+    // The byte at `i`, or NUL past the end.
+    let at = |i: usize| text.get(i).copied().unwrap_or(0);
+    if at(0) == 0 {
+        return None;
+    }
+    let mut groups = [0_u16; 8];
+    let mut count = 0;
+    let mut compress: Option<usize> = None;
+    let mut p = 0;
+    if at(0) == b':' {
+        if at(1) != b':' {
+            return None;
+        }
+        compress = Some(0);
+        p = 2;
+        if at(p) == 0 {
+            return Some([0; 16]);
+        }
+    }
+    while at(p) != 0 {
+        if count >= groups.len() || hex_value(at(p)).is_none() {
+            return None;
+        }
+        let mut value: u16 = 0;
+        let mut digits = 0;
+        while digits < 4
+            && let Some(digit) = hex_value(at(p))
+        {
+            value = (value << 4) | u16::from(digit);
+            digits += 1;
+            p += 1;
+        }
+        if hex_value(at(p)).is_some() {
+            return None;
+        }
+        groups[count] = value;
+        count += 1;
+        if at(p) == 0 {
+            break;
+        }
+        if at(p) != b':' {
+            return None;
+        }
+        p += 1;
+        if at(p) == b':' {
+            if compress.is_some() {
+                return None;
+            }
+            compress = Some(count);
+            p += 1;
+        } else if at(p) == 0 {
+            return None;
+        }
+    }
+    match compress {
+        None if count != groups.len() => return None,
+        None => {}
+        Some(_) if count >= groups.len() => return None,
+        Some(head) => {
+            let tail = count - head;
+            let mut expanded = [0_u16; 8];
+            expanded[..head].copy_from_slice(&groups[..head]);
+            expanded[groups.len() - tail..].copy_from_slice(&groups[head..count]);
+            groups = expanded;
+        }
+    }
+    let mut out = [0_u8; 16];
+    for (pair, group) in out.chunks_exact_mut(2).zip(groups) {
+        pair.copy_from_slice(&group.to_be_bytes());
+    }
+    Some(out)
+}
+
+/// Expanded IPv6 text for one address.
+///
+/// Compressed and expanded spellings of the same address return the same eight-hextet
+/// string. Text that is not an IPv6 address is returned unchanged.
+pub fn canonical_ipv6_address(text: &[u8]) -> String {
+    match parse_ipv6_text(text) {
+        Some(raw) => format_ipv6_address(&raw),
+        None => text.to_vec(),
     }
 }
 

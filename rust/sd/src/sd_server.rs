@@ -27,7 +27,7 @@ use opensomeip_transport::{
 use crate::multicast_membership::{MulticastMembership, MulticastRejoinConfig, MulticastState};
 use crate::sd_message::{
     EventGroupEntry, IPv4EndpointOption, IPv4MulticastOption, SdEntry, SdEntryStorage, SdMessage,
-    SdOptionStorage, ServiceEntry,
+    SdOptionStorage, ServiceEntry, canonical_ipv6_address,
 };
 use crate::sd_session_state::SdSessionState;
 use crate::sd_types::{
@@ -686,7 +686,9 @@ impl SdServerImpl {
     /// Implements REQ_SD_300, REQ_SD_312, REQ_SD_818, REQ_SD_1084, REQ_SD_343.
     /// Satisfies feat_req_someipsd_1084, feat_req_someipsd_1151.
     fn process_sd_entries(&self, message: &SdMessage, sender: &Endpoint, via_multicast: bool) {
-        let reply_to = match message.ipv4_sd_endpoint() {
+        let sd_endpoint =
+            if sender.is_ipv6() { message.ipv6_sd_endpoint() } else { message.ipv4_sd_endpoint() };
+        let reply_to = match sd_endpoint {
             Some((sd_address, sd_port)) => Endpoint::new(&sd_address, sd_port),
             None => sender.clone(),
         };
@@ -738,7 +740,9 @@ impl SdServerImpl {
         let eventgroup_id = subscription_entry.get_eventgroup_id();
         let ttl = subscription_entry.get_ttl();
 
-        if message.entry_references_ipv4_sd_endpoint(subscription_entry) {
+        if message.entry_references_ipv4_sd_endpoint(subscription_entry)
+            || message.entry_references_ipv6_sd_endpoint(subscription_entry)
+        {
             self.send_subscribe_nack(subscription_entry, reply_to);
             return;
         }
@@ -971,7 +975,8 @@ impl SdServerImpl {
         peer: &[u8],
         destination: &Endpoint,
     ) -> u16 {
-        self.sessions.commit_unicast(sd_message, peer, |sd_message, session_id| {
+        let key = canonical_ipv6_address(peer);
+        self.sessions.commit_unicast(sd_message, &key, |sd_message, session_id| {
             self.submit_sd(sd_message, session_id, destination)
         })
     }

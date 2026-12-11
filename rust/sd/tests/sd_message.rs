@@ -45,10 +45,11 @@ use std::thread;
 use opensomeip_platform::buffer_pool::ByteBuffer;
 use opensomeip_sd::{
     ConfigurationOption, EntryType, EventGroupEntry, EventGroupSubscription, IPv4EndpointOption,
-    IPv4MulticastOption, IPv4SdEndpointOption, IPv6EndpointOption, IPv6MulticastOption, OptionType,
-    SdConfig, SdEntry, SdMessage, SdOption, SdOptionStorage, SdResult, SdSessionIdCounter,
-    SdSessionState, ServiceEntry, ServiceInstance, SubscriptionState, apply_sd_tx_flags,
-    pick_initial_wait_ms, sd_reboot_detected, sd_repetition_interval, sd_repetition_phase_done,
+    IPv4MulticastOption, IPv4SdEndpointOption, IPv6EndpointOption, IPv6MulticastOption,
+    IPv6SdEndpointOption, OptionType, SdConfig, SdEntry, SdMessage, SdOption, SdOptionStorage,
+    SdResult, SdSessionIdCounter, SdSessionState, ServiceEntry, ServiceInstance, SubscriptionState,
+    apply_sd_tx_flags, pick_initial_wait_ms, sd_reboot_detected, sd_repetition_interval,
+    sd_repetition_phase_done,
 };
 
 /// The C++ `std::get_if<IPv4EndpointOption>`, for an option that must be one.
@@ -76,6 +77,7 @@ fn option_types() {
     assert_eq!(OptionType::IPV4_ENDPOINT.0, 0x04);
     assert_eq!(OptionType::IPV4_MULTICAST.0, 0x14);
     assert_eq!(OptionType::IPV4_SD_ENDPOINT.0, 0x24);
+    assert_eq!(OptionType::IPV6_SD_ENDPOINT.0, 0x26);
 }
 
 /// TC_SD_003: REQ_SD_010, REQ_SD_011, REQ_SD_012.
@@ -1900,4 +1902,195 @@ fn ipv4_sd_endpoint_rejects_multicast_address() {
     let mut parsed = SdMessage::new();
     assert!(parsed.deserialize(&built.serialize()));
     assert!(parsed.ipv4_sd_endpoint().is_none());
+}
+
+fn ipv6_bytes_2001_db8_10() -> [u8; 16] {
+    [0x20, 0x01, 0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10]
+}
+
+const IPV6_TEXT_2001_DB8_10: &[u8] = b"2001:0db8:0000:0000:0000:0000:0000:0010";
+
+/// An IPv6 SD Endpoint Option for UDP at `port` on 2001:db8::10.
+fn ipv6_sd_endpoint_option(port: u16) -> IPv6SdEndpointOption {
+    let mut option = IPv6SdEndpointOption::new();
+    option.set_ipv6_address(&ipv6_bytes_2001_db8_10());
+    option.set_port(port);
+    option.set_protocol(0x11);
+    option
+}
+
+/// TC_SD_026_WIRE: REQ_SD_123, feat_req_someipsd_1101.
+/// IPv6 SD Endpoint Option uses type 0x26 and the IPv6 endpoint layout.
+#[test]
+fn ipv6_sd_endpoint_option_round_trip() {
+    let option = ipv6_sd_endpoint_option(30491);
+
+    let data = option.serialize();
+    assert_eq!(data.len(), 24);
+    assert_eq!(data[0], 0x00);
+    assert_eq!(data[1], 0x15);
+    assert_eq!(data[2], 0x26);
+    assert_eq!(data[3], 0x00);
+    assert_eq!(data[4], 0x20);
+    assert_eq!(data[5], 0x01);
+    assert_eq!(data[19], 0x10);
+    assert_eq!(data[20], 0x00);
+    assert_eq!(data[21], 0x11);
+    assert_eq!(data[22], 0x77);
+    assert_eq!(data[23], 0x1B);
+
+    let mut decoded = IPv6SdEndpointOption::new();
+    let mut offset = 0;
+    assert!(decoded.deserialize(&data, &mut offset));
+    assert_eq!(decoded.get_type(), OptionType::IPV6_SD_ENDPOINT);
+    assert_eq!(decoded.get_ipv6_address_string(), IPV6_TEXT_2001_DB8_10);
+    assert_eq!(decoded.get_port(), 30491);
+    assert_eq!(decoded.get_protocol(), 0x11);
+    assert_eq!(offset, data.len());
+}
+
+/// TC_SD_026_BADLEN: REQ_SD_123.
+/// A 0x26 option whose Length is not 0x0015 is rejected.
+#[test]
+fn ipv6_sd_endpoint_option_rejects_malformed_length() {
+    let valid = ipv6_sd_endpoint_option(30491).serialize();
+    assert_eq!(valid.len(), 24);
+    let mut wrong = valid.clone();
+    wrong[1] = 0x14;
+
+    let mut data = vec![0_u8; 12];
+    data[0] = 0xC0;
+    data[11] = wrong.len() as u8;
+    data.extend_from_slice(&wrong);
+    let mut wrong_length = SdMessage::new();
+    assert!(!wrong_length.deserialize(&data));
+
+    let mut declared_short = vec![0_u8; 12];
+    declared_short[0] = 0xC0;
+    declared_short[11] = 4;
+    declared_short.extend_from_slice(&valid);
+    let mut past_array = SdMessage::new();
+    assert!(!past_array.deserialize(&declared_short));
+}
+
+/// TC_SD_026_TRUNC: REQ_SD_123.
+/// A 0x26 option truncated before its address and port is rejected.
+#[test]
+fn ipv6_sd_endpoint_option_rejects_truncation() {
+    let data = [
+        0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x15, 0x26,
+        0x00,
+    ];
+    let mut message = SdMessage::new();
+    assert!(!message.deserialize(&data));
+}
+
+/// TC_SD_026_PLACE: REQ_SD_123, feat_req_someipsd_1100, feat_req_someipsd_1113,
+/// feat_req_someipsd_1153, feat_req_someipsd_1154.
+/// Only a first-position usable 0x26 is the SD endpoint.
+#[test]
+fn ipv6_sd_endpoint_placement_and_rejection() {
+    let mut endpoint = IPv6EndpointOption::new();
+    endpoint.set_ipv6_address(&ipv6_bytes_2001_db8_10());
+    endpoint.set_port(30509);
+    endpoint.set_protocol(0x11);
+    let later = ipv6_sd_endpoint_option(30491);
+
+    let mut not_first = SdMessage::new();
+    let mut offer = ServiceEntry::new(EntryType::OFFER_SERVICE);
+    offer.set_service_id(0x1234);
+    offer.set_instance_id(0x0001);
+    offer.set_ttl(3);
+    offer.set_index1(0);
+    offer.set_num_opts1(1);
+    assert!(not_first.add_entry(offer));
+    assert!(not_first.add_option(endpoint));
+    assert!(not_first.add_option(later));
+    let mut parsed_not_first = SdMessage::new();
+    assert!(parsed_not_first.deserialize(&not_first.serialize()));
+    assert!(parsed_not_first.ipv6_sd_endpoint().is_none());
+
+    let first = ipv6_sd_endpoint_option(30491);
+    let ignored = ipv6_sd_endpoint_option(30492);
+    let mut two = SdMessage::new();
+    let mut find = ServiceEntry::new(EntryType::FIND_SERVICE);
+    find.set_service_id(0x1234);
+    find.set_instance_id(0x0001);
+    find.set_ttl(3);
+    find.set_index1(0);
+    find.set_num_opts1(1);
+    assert!(two.add_entry(find));
+    assert!(two.add_option(first));
+    assert!(two.add_option(ignored));
+    let mut parsed_two = SdMessage::new();
+    assert!(parsed_two.deserialize(&two.serialize()));
+    let (address, port) = parsed_two.ipv6_sd_endpoint().expect("first 0x26");
+    assert_eq!(address, IPV6_TEXT_2001_DB8_10);
+    assert_eq!(port, 30491);
+    assert!(parsed_two.entry_references_ipv6_sd_endpoint(parsed_two.get_entries()[0].as_entry()));
+
+    let mut multicast = IPv6SdEndpointOption::new();
+    let mut multicast_address = [0_u8; 16];
+    multicast_address[0] = 0xFF;
+    multicast_address[1] = 0x02;
+    multicast_address[15] = 0x01;
+    multicast.set_ipv6_address(&multicast_address);
+    multicast.set_port(30490);
+    multicast.set_protocol(0x11);
+    let mut multicast_msg = SdMessage::new();
+    assert!(multicast_msg.add_option(multicast));
+    let mut parsed_multicast = SdMessage::new();
+    assert!(parsed_multicast.deserialize(&multicast_msg.serialize()));
+    assert!(parsed_multicast.ipv6_sd_endpoint().is_none());
+
+    let mut unspecified = IPv6SdEndpointOption::new();
+    unspecified.set_port(30490);
+    unspecified.set_protocol(0x11);
+    let mut unspecified_msg = SdMessage::new();
+    assert!(unspecified_msg.add_option(unspecified));
+    let mut parsed_unspecified = SdMessage::new();
+    assert!(parsed_unspecified.deserialize(&unspecified_msg.serialize()));
+    assert!(parsed_unspecified.ipv6_sd_endpoint().is_none());
+
+    let mut tcp = ipv6_sd_endpoint_option(30490);
+    tcp.set_protocol(0x06);
+    let mut tcp_msg = SdMessage::new();
+    assert!(tcp_msg.add_option(tcp));
+    let mut parsed_tcp = SdMessage::new();
+    assert!(parsed_tcp.deserialize(&tcp_msg.serialize()));
+    assert!(parsed_tcp.ipv6_sd_endpoint().is_none());
+}
+
+/// TC_SD_026_PAST_255: REQ_SD_123.
+/// A run that starts at index 255 still sees a 0x26 in the next position.
+///
+/// The C++ skips when its option storage cannot hold 257 options, which only the
+/// static backend's cannot.
+#[test]
+fn ipv6_sd_endpoint_run_past_index255() {
+    let mut subscribe = EventGroupEntry::new(EntryType::SUBSCRIBE_EVENTGROUP);
+    subscribe.set_service_id(0x1234);
+    subscribe.set_instance_id(0x0001);
+    subscribe.set_eventgroup_id(0x0001);
+    subscribe.set_ttl(3);
+    subscribe.set_index1(0);
+    subscribe.set_num_opts1(1);
+    subscribe.set_index2(255);
+    subscribe.set_num_opts2(2);
+    let mut message = SdMessage::new();
+    message.set_reboot(true);
+    assert!(message.add_entry(subscribe));
+    let mut endpoint = IPv4EndpointOption::new();
+    endpoint.set_ipv4_address_from_string(b"192.0.2.40");
+    endpoint.set_port(30509);
+    endpoint.set_protocol(0x11);
+    assert!(message.add_option(endpoint));
+    for _ in 1..256 {
+        assert!(message.add_option(ConfigurationOption::new()));
+    }
+    assert!(message.add_option(ipv6_sd_endpoint_option(30491)));
+
+    let mut parsed = SdMessage::new();
+    assert!(parsed.deserialize(&message.serialize()));
+    assert!(parsed.entry_references_ipv6_sd_endpoint(parsed.get_entries()[0].as_entry()));
 }
