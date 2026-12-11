@@ -13,6 +13,7 @@ use core::time::Duration;
 use opensomeip_platform::containers::{String, Vector};
 use opensomeip_platform::thread::{Locked, ThreadId, this_thread};
 use opensomeip_platform::time::{Instant, steady_now};
+use opensomeip_transport::Endpoint;
 
 /// The type of an SD entry: one byte, which several names share.
 ///
@@ -402,6 +403,8 @@ pub struct EventGroupSubscription {
     pub timestamp: Instant,
     /// Eventgroup multicast group from SubscribeEventgroupAck; empty when unicast.
     pub multicast_group: String,
+    /// UDP socket advertised in the Subscribe endpoint option.
+    pub event_endpoint: Endpoint,
 }
 
 impl Default for EventGroupSubscription {
@@ -422,6 +425,7 @@ impl EventGroupSubscription {
             ttl_seconds: 0,
             timestamp: steady_now(),
             multicast_group: String::new(),
+            event_endpoint: Endpoint::default(),
         }
     }
 }

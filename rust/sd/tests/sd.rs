@@ -23,7 +23,7 @@
 mod common;
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,7 @@ use common::{
 };
 use opensomeip_common::Result;
 use opensomeip_platform::net;
+use opensomeip_sd::sd_client::set_replay_before_commit_hook;
 use opensomeip_sd::{
     EntryType, EventGroupEntry, FindServiceCallback, IPv4EndpointOption, IPv4MulticastOption,
     IPv4SdEndpointOption, InitialDataDelivery, MulticastState, SdClient, SdConfig, SdEntry,
@@ -1187,6 +1188,355 @@ fn subscribe_ack_ignores_different_major() {
     let _ = offerer.stop();
     client.shutdown();
     assert!(subscribed);
+}
+
+/// The live Subscribe entry of `sd_msg`: the last one, as the C++ loops keep.
+fn live_subscribe(sd_msg: &SdMessage) -> Option<&EventGroupEntry> {
+    sd_msg
+        .get_entries()
+        .iter()
+        .filter_map(|entry_var| entry_var.as_event_group())
+        .rfind(|eg| eg.get_type() == EntryType::SUBSCRIBE_EVENTGROUP && eg.get_ttl() > 0)
+}
+
+/// The next SD message from `offerer` that carries a live Subscribe, within the C++
+/// 1500 ms.
+fn next_subscribe_message(offerer: &UdpTransport) -> Option<SdMessage> {
+    let deadline = Instant::now() + ms(1500);
+    while Instant::now() < deadline {
+        let Some(msg) = offerer.receive_message() else {
+            sleep(ms(10));
+            continue;
+        };
+        let mut sd_msg = SdMessage::new();
+        if sd_msg.deserialize(msg.get_payload()) && live_subscribe(&sd_msg).is_some() {
+            return Some(sd_msg);
+        }
+    }
+    None
+}
+
+/// The address and port of the IPv4 endpoint option at `index`, if there is one.
+fn ipv4_endpoint_at(sd_msg: &SdMessage, index: usize) -> Option<&IPv4EndpointOption> {
+    match sd_msg.get_options().get(index) {
+        Some(SdOptionStorage::IPv4Endpoint(option)) => Some(option),
+        _ => None,
+    }
+}
+
+/// TC_SD_SUBSCRIBE_ENDPOINT. Tests REQ_SD_270.
+///
+/// The new overload names the event socket; the old one still names the SD port.
+///
+/// The C++ also checks that the three-argument overload can still be selected by a
+/// cast. Rust has no overloads, so that part drops out.
+#[test]
+fn subscribe_event_endpoint_overload() {
+    let _lock = test_lock();
+    let client_port = get_unique_port();
+    let offerer_sd_port = get_unique_port();
+    let client_config = create_test_config(get_unique_port(), client_port);
+    let event_endpoint = Endpoint::new(b"192.0.2.10", 41234);
+
+    let client = SdClient::new(&client_config);
+    assert!(client.initialize());
+
+    let offerer = udp_transport(offerer_sd_port, &nonblocking_config());
+    assert_eq!(offerer.start(), Result::SUCCESS);
+
+    let offer_msg = build_offer_service_message(0x1234, 0x0001, 30, b"127.0.0.1", 30509);
+    assert_eq!(offerer.send_message(&offer_msg, &loopback(client_port)), Result::SUCCESS);
+
+    let offer_seen = poll(50, || !client.get_available_services(0x1234).is_empty());
+    if !offer_seen {
+        let _ = offerer.stop();
+        client.shutdown();
+        skip!("Offer not received (loopback may be unavailable)");
+    }
+
+    let wait_option = |address: &[u8], port: u16| {
+        let deadline = Instant::now() + ms(1500);
+        while Instant::now() < deadline {
+            let Some(sd_msg) = next_subscribe_message(&offerer) else {
+                continue;
+            };
+            let Some(option) = ipv4_endpoint_at(&sd_msg, 0) else {
+                continue;
+            };
+            let subscribe = live_subscribe(&sd_msg).unwrap();
+            assert_eq!(subscribe.get_index1(), 0);
+            assert_eq!(subscribe.get_num_opts1(), 1);
+            assert_eq!(option.get_protocol(), 0x11);
+            assert_eq!(option.get_ipv4_address_string(), address);
+            assert_eq!(option.get_port(), port);
+            return true;
+        }
+        false
+    };
+
+    assert!(!client.subscribe_eventgroup_to(
+        0x1234,
+        0x0001,
+        0x0003,
+        &Endpoint::new(b"2001:db8::1", 41234)
+    ));
+    assert_eq!(
+        client.get_eventgroup_subscription_state(0x1234, 0x0001, 0x0003),
+        SubscriptionState::REQUESTED
+    );
+    assert!(!client.subscribe_eventgroup_to(
+        0x1234,
+        0x0001,
+        0x0004,
+        &Endpoint::new(b"192.0.2.10", 0)
+    ));
+    assert_eq!(
+        client.get_eventgroup_subscription_state(0x1234, 0x0001, 0x0004),
+        SubscriptionState::REQUESTED
+    );
+
+    assert!(client.subscribe_eventgroup(0x1234, 0x0001, 0x0001));
+    let sd_port = wait_option(b"127.0.0.1", client_port);
+    assert!(client.subscribe_eventgroup_to(0x1234, 0x0001, 0x0002, &event_endpoint));
+    let event_port = wait_option(event_endpoint.get_address(), event_endpoint.get_port());
+
+    let _ = offerer.stop();
+    client.shutdown();
+    assert!(sd_port);
+    assert!(event_port);
+}
+
+/// TC_SD_SUBSCRIBE_ENDPOINT_LEGACY_STOP. Tests REQ_SD_270.
+///
+/// A legacy StopSubscribe names the previous event socket when it changes.
+#[test]
+fn subscribe_legacy_stop_names_previous_endpoint() {
+    let _lock = test_lock();
+    let client_port = get_unique_port();
+    let offerer_sd_port = get_unique_port();
+    let client_config = create_test_config(get_unique_port(), client_port);
+    let endpoint_a = Endpoint::new(b"192.0.2.10", 41011);
+    let endpoint_b = Endpoint::new(b"192.0.2.11", 41012);
+
+    let client = SdClient::new(&client_config);
+    assert!(client.initialize());
+
+    let offerer = udp_transport(offerer_sd_port, &nonblocking_config());
+    assert_eq!(offerer.start(), Result::SUCCESS);
+
+    let offer_msg = build_offer_service_message(0x1234, 0x0001, 30, b"127.0.0.1", 30509);
+    assert_eq!(offerer.send_message(&offer_msg, &loopback(client_port)), Result::SUCCESS);
+
+    let offer_seen = poll(50, || !client.get_available_services(0x1234).is_empty());
+    if !offer_seen {
+        let _ = offerer.stop();
+        client.shutdown();
+        skip!("Offer not received (loopback may be unavailable)");
+    }
+
+    let stop_and_subscribe = |sd_msg: &SdMessage| {
+        let mut stop = None;
+        let mut subscribe = None;
+        for eg in sd_msg.get_entries().iter().filter_map(|entry_var| entry_var.as_event_group()) {
+            if eg.get_type() == EntryType::STOP_SUBSCRIBE_EVENTGROUP && eg.get_ttl() == 0 {
+                stop = Some(*eg);
+            } else if eg.get_type() == EntryType::SUBSCRIBE_EVENTGROUP && eg.get_ttl() > 0 {
+                subscribe = Some(*eg);
+            }
+        }
+        (stop.expect("StopSubscribe entry"), subscribe.expect("Subscribe entry"))
+    };
+
+    assert!(client.subscribe_eventgroup_to(0x1234, 0x0001, 0x0001, &endpoint_a));
+    assert!(next_subscribe_message(&offerer).is_some());
+
+    assert!(client.subscribe_eventgroup_to(0x1234, 0x0001, 0x0001, &endpoint_b));
+    let replaced = next_subscribe_message(&offerer).expect("replacing Subscribe");
+    let (stop, subscribe) = stop_and_subscribe(&replaced);
+    assert_eq!(stop.get_index1(), 0);
+    assert_eq!(stop.get_num_opts1(), 1);
+    assert_eq!(subscribe.get_index1(), 1);
+    assert_eq!(subscribe.get_num_opts1(), 1);
+    assert_eq!(replaced.get_options().len(), 2);
+    let prior_option = ipv4_endpoint_at(&replaced, 0).expect("prior endpoint option");
+    let next_option = ipv4_endpoint_at(&replaced, 1).expect("next endpoint option");
+    assert_eq!(prior_option.get_ipv4_address_string(), *endpoint_a.get_address());
+    assert_eq!(prior_option.get_port(), endpoint_a.get_port());
+    assert_eq!(next_option.get_ipv4_address_string(), *endpoint_b.get_address());
+    assert_eq!(next_option.get_port(), endpoint_b.get_port());
+
+    assert!(client.subscribe_eventgroup_to(0x1234, 0x0001, 0x0001, &endpoint_b));
+    let renewed = next_subscribe_message(&offerer).expect("renewing Subscribe");
+    let (renewed_stop, renewed_subscribe) = stop_and_subscribe(&renewed);
+    assert_eq!(renewed_stop.get_index1(), 0);
+    assert_eq!(renewed_subscribe.get_index1(), 0);
+    assert_eq!(renewed.get_options().len(), 1);
+    let same_option = ipv4_endpoint_at(&renewed, 0).expect("shared endpoint option");
+    assert_eq!(same_option.get_port(), endpoint_b.get_port());
+
+    let _ = offerer.stop();
+    client.shutdown();
+}
+
+/// TC_SD_SUBSCRIBE_ENDPOINT_REPLAY. Tests REQ_SD_270, REQ_SD_340.
+///
+/// A reboot replay keeps the event socket from the original Subscribe.
+#[test]
+fn subscribe_replay_keeps_event_endpoint() {
+    let _lock = test_lock();
+    let client_port = get_unique_port();
+    let offerer_sd_port = get_unique_port();
+    let client_config = create_test_config(get_unique_port(), client_port);
+    let event_endpoint = Endpoint::new(b"192.0.2.10", 41234);
+
+    let client = SdClient::new(&client_config);
+    assert!(client.initialize());
+
+    let offerer = udp_transport(offerer_sd_port, &nonblocking_config());
+    assert_eq!(offerer.start(), Result::SUCCESS);
+
+    let offer_msg = build_offer_service_message(0x1234, 0x0001, 30, b"127.0.0.1", 30509);
+    assert_eq!(offerer.send_message(&offer_msg, &loopback(client_port)), Result::SUCCESS);
+
+    let offer_seen = poll(50, || !client.get_available_services(0x1234).is_empty());
+    if !offer_seen {
+        let _ = offerer.stop();
+        client.shutdown();
+        skip!("Offer not received (loopback may be unavailable)");
+    }
+
+    let wait_event_port = || {
+        let deadline = Instant::now() + ms(1500);
+        while Instant::now() < deadline {
+            let Some(sd_msg) = next_subscribe_message(&offerer) else {
+                continue;
+            };
+            let Some(option) = ipv4_endpoint_at(&sd_msg, 0) else {
+                continue;
+            };
+            assert_eq!(option.get_ipv4_address_string(), *event_endpoint.get_address());
+            assert_eq!(option.get_port(), event_endpoint.get_port());
+            assert_eq!(option.get_protocol(), 0x11);
+            return true;
+        }
+        false
+    };
+
+    assert!(client.subscribe_eventgroup_to(0x1234, 0x0001, 0x0001, &event_endpoint));
+    assert!(wait_event_port());
+
+    assert_eq!(offerer.send_message(&offer_msg, &loopback(client_port)), Result::SUCCESS);
+    let replayed = wait_event_port();
+
+    let _ = offerer.stop();
+    client.shutdown();
+    assert!(replayed);
+}
+
+/// What the replay hook of `subscribe_replay_does_not_overwrite_newer_endpoint` stores:
+/// the C++ `ReplayEndpointGap`.
+static REPLAY_ENDPOINT_GAP: Mutex<Option<Arc<SdClient>>> = Mutex::new(None);
+static REPLAY_ENDPOINT_GAP_STORED: AtomicBool = AtomicBool::new(false);
+
+fn store_endpoint_before_replay_send() {
+    let client = REPLAY_ENDPOINT_GAP.lock().unwrap().clone();
+    let Some(client) = client else {
+        return;
+    };
+    let stored = client.subscribe_eventgroup_to(
+        0x1234,
+        0x0001,
+        0x0001,
+        &Endpoint::new(b"192.0.2.11", 41002),
+    );
+    REPLAY_ENDPOINT_GAP_STORED.store(stored, Ordering::Release);
+}
+
+/// Removes the hook and the client however the case ends: the C++
+/// `ClearReplayEndpointGap`.
+struct ClearReplayEndpointGap;
+
+impl Drop for ClearReplayEndpointGap {
+    fn drop(&mut self) {
+        set_replay_before_commit_hook(None);
+        *REPLAY_ENDPOINT_GAP.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        REPLAY_ENDPOINT_GAP_STORED.store(false, Ordering::Relaxed);
+    }
+}
+
+/// TC_SD_SUBSCRIBE_ENDPOINT_REPLAY_RACE. Tests REQ_SD_270, REQ_SD_340.
+///
+/// Replay sends the endpoint stored when that Subscribe is committed.
+///
+/// Endpoint A is stored, then a reboot replays the subscription. Before that Subscribe
+/// is sent, subscribe_eventgroup stores endpoint B. The replayed datagram and the
+/// endpoint left in the map both name B.
+#[test]
+fn subscribe_replay_does_not_overwrite_newer_endpoint() {
+    let _lock = test_lock();
+    let _clear_gap = ClearReplayEndpointGap;
+    let client_port = get_unique_port();
+    let offerer_sd_port = get_unique_port();
+    let client_config = create_test_config(get_unique_port(), client_port);
+    let endpoint_a = Endpoint::new(b"192.0.2.10", 41001);
+    let endpoint_b = Endpoint::new(b"192.0.2.11", 41002);
+
+    let client = Arc::new(SdClient::new(&client_config));
+    assert!(client.initialize());
+
+    let offerer = udp_transport(offerer_sd_port, &nonblocking_config());
+    assert_eq!(offerer.start(), Result::SUCCESS);
+
+    let offer_msg = build_offer_service_message(0x1234, 0x0001, 30, b"127.0.0.1", 30509);
+    assert_eq!(offerer.send_message(&offer_msg, &loopback(client_port)), Result::SUCCESS);
+
+    let offer_seen = poll(50, || !client.get_available_services(0x1234).is_empty());
+    if !offer_seen {
+        let _ = offerer.stop();
+        client.shutdown();
+        skip!("Offer not received (loopback may be unavailable)");
+    }
+
+    let next_subscribe_endpoint = || {
+        let deadline = Instant::now() + ms(1500);
+        while Instant::now() < deadline {
+            let Some(sd_msg) = next_subscribe_message(&offerer) else {
+                continue;
+            };
+            let index = usize::from(live_subscribe(&sd_msg).unwrap().get_index1());
+            let Some(option) = ipv4_endpoint_at(&sd_msg, index) else {
+                continue;
+            };
+            return Some(Endpoint::new(&option.get_ipv4_address_string(), option.get_port()));
+        }
+        None
+    };
+
+    assert!(client.subscribe_eventgroup_to(0x1234, 0x0001, 0x0001, &endpoint_a));
+    let seen = next_subscribe_endpoint().expect("first Subscribe");
+    assert_eq!(seen, endpoint_a);
+
+    *REPLAY_ENDPOINT_GAP.lock().unwrap() = Some(Arc::clone(&client));
+    REPLAY_ENDPOINT_GAP_STORED.store(false, Ordering::Relaxed);
+    set_replay_before_commit_hook(Some(store_endpoint_before_replay_send));
+
+    assert_eq!(offerer.send_message(&offer_msg, &loopback(client_port)), Result::SUCCESS);
+
+    let replaced = next_subscribe_endpoint();
+    let replayed = next_subscribe_endpoint();
+    assert!(REPLAY_ENDPOINT_GAP_STORED.load(Ordering::Acquire));
+    assert_eq!(replaced.expect("Subscribe stored by the hook"), endpoint_b);
+    assert_eq!(replayed.expect("replayed Subscribe"), endpoint_b);
+
+    set_replay_before_commit_hook(None);
+    *REPLAY_ENDPOINT_GAP.lock().unwrap() = None;
+
+    assert_eq!(offerer.send_message(&offer_msg, &loopback(client_port)), Result::SUCCESS);
+    let still_stored = next_subscribe_endpoint().expect("Subscribe after the hook is removed");
+    assert_eq!(still_stored, endpoint_b);
+
+    let _ = offerer.stop();
+    client.shutdown();
 }
 
 /// TC_SD_SPEC_613. Tests REQ_SD_119, feat_req_someipsd_613.
