@@ -31,6 +31,9 @@ use crate::transport::{ITransport, ITransportListenerPtr};
 #[derive(Clone, Debug)]
 pub struct EventDrivenTcpTransportConfig {
     /// The most bytes kept while a frame is incomplete.
+    ///
+    /// Raise this to accept a SOME/IP Length above the historical 65535 ceiling.
+    /// The parser's frame limit is this buffer, not a second cap.
     pub max_receive_buffer: usize,
     /// Filled before the transport is constructed. Default layout only.
     pub e2e_receive: E2EReceiveTable,
@@ -419,7 +422,11 @@ impl Inner {
 
             let message_length = frame_length(buffer, 0);
 
-            if !valid_length(message_length) {
+            // Length may exceed the historical 65535 ceiling when it still fits in
+            // max_receive_buffer. Only an impossible length (below 8, or not
+            // representable as a size) is a framing error and is resynchronized.
+            let length_unrepresentable = message_length > usize::MAX - 8;
+            if message_length < 8 || length_unrepresentable {
                 // Resynchronise on the next Magic Cookie or header with a plausible
                 // Length, if the buffer holds one.
                 let found_valid_header = (1..)
@@ -437,6 +444,7 @@ impl Inner {
                 continue;
             }
 
+            // Cannot wrap: an unrepresentable length was resynchronized above.
             let total_message_size = 8 + message_length;
 
             if total_message_size > max_receive_buffer {

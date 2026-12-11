@@ -918,6 +918,70 @@ fn oversized_declared_length_reports_buffer_overflow() {
     assert!(rest.is_empty());
 }
 
+/// TC_TCP_REJECT_005b. Tests REQ_TRANSPORT_026.
+///
+/// Oversized-frame draining ends with the connection that received the header.
+#[test]
+fn oversized_frame_skip_does_not_survive_reconnect() {
+    let mut config = config();
+    config.max_receive_buffer = 32;
+    config.max_connections = 1;
+    let server = TcpTransport::new(&config);
+    assert_eq!(server.initialize(&Endpoint::new(b"127.0.0.1", 0)), Result::SUCCESS);
+    assert_eq!(server.enable_server_mode(5), Result::SUCCESS);
+    let server_listener = TestTcpListener::new();
+    server.set_listener(Some(server_listener.clone()));
+    assert_eq!(server.start(), Result::SUCCESS);
+    let server_ep = server.get_local_endpoint();
+
+    let address = core::str::from_utf8(server_ep.get_address());
+    assert!(address.is_ok());
+    let stream = TcpStream::connect((address.unwrap(), server_ep.get_port()));
+    assert!(stream.is_ok());
+    let mut stream = stream.unwrap();
+    assert!(server_listener.wait_for_connection_established(DEFAULT_WAIT));
+
+    // Length 100 is representable and larger than max_receive_buffer, so the 16 bytes
+    // on the wire start a drain that must not outlive this socket.
+    let header: [u8; 16] = [
+        0x12, 0x34, 0x56, 0x78, 0x00, 0x00, 0x00, 100, 0xAB, 0xCD, 0x00, 0x01, 0x01, 0x01, 0x00,
+        0x00,
+    ];
+    assert_eq!(stream.write(&header).ok(), Some(header.len()));
+    assert!(server_listener.wait_for_rejection(DEFAULT_WAIT));
+    assert_eq!(server_listener.get_rejections().len(), 1);
+    assert_eq!(server_listener.get_rejections()[0].result, Result::BUFFER_OVERFLOW);
+
+    drop(stream);
+    assert!(server_listener.wait_for_connection_lost(DEFAULT_WAIT));
+    poll_until(Duration::from_secs(2), Duration::from_millis(10), || {
+        server.connection_count() == 0
+    });
+    assert_eq!(server.connection_count(), 0);
+
+    let client = TcpTransport::new(&config);
+    assert_eq!(client.initialize(&Endpoint::new(b"127.0.0.1", 0)), Result::SUCCESS);
+    assert_eq!(client.start(), Result::SUCCESS);
+    assert_eq!(client.connect(&server_ep), Result::SUCCESS);
+    poll_until(Duration::from_secs(2), Duration::from_millis(10), || {
+        server.connection_count() == 1
+    });
+    assert_eq!(server.connection_count(), 1);
+
+    let mut followup = request(0x1234, 0x0001, 0x0001, 0x0001);
+    followup.set_payload(vec![0x42]);
+    assert_eq!(client.send_message(&followup, &server_ep), Result::SUCCESS);
+    assert!(server_listener.wait_for_message(DEFAULT_WAIT));
+    let messages = server_listener.get_received_messages();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].0.get_payload().len(), 1);
+    assert_eq!(messages[0].0.get_payload()[0], 0x42);
+
+    let _ = client.disconnect();
+    let _ = client.stop();
+    let _ = server.stop();
+}
+
 /// TC_TCP_REJECT_002. Tests REQ_TRANSPORT_026.
 ///
 /// A complete malformed TCP frame notifies once; an incomplete frame does not.
@@ -2755,4 +2819,50 @@ fn stack_managed_e2e_notifies_rejection() {
     let _ = client.disconnect();
     let _ = client.stop();
     let _ = server.stop();
+}
+
+/// TC_TCP_PAYLOAD_64K.
+///
+/// A payload above 65535 is a frame when max_receive_buffer allows it.
+#[test]
+fn configured_buffer_accepts_payload_above_64_kib() {
+    const K_PAYLOAD: usize = 65536;
+    let mut original = request(0x1234, 0x0001, 0x0001, 0x0001);
+    original.set_payload(vec![0x5A; K_PAYLOAD]);
+    assert!(original.is_valid());
+
+    let mut wire = original.serialize();
+    assert_eq!(wire.len(), Message::get_header_size() + K_PAYLOAD);
+
+    let mut config = config();
+    config.max_receive_buffer = wire.len();
+    let transport = TcpTransport::new(&config);
+    let mut parsed: Option<MessagePtr> = None;
+    let mut rejection = Result::SUCCESS;
+    let mut stage = MessageRejectionStage::DESERIALIZE;
+    let mut skip: usize = 0;
+    assert_eq!(
+        transport.parse_next_message(&mut wire, &mut parsed, &mut rejection, &mut stage, &mut skip),
+        TcpParseOutcome::MESSAGE
+    );
+    assert!(parsed.is_some());
+    let message = parsed.clone().unwrap();
+    assert_eq!(message.get_payload().len(), K_PAYLOAD);
+    assert_eq!(message.get_payload()[0], 0x5A);
+    assert_eq!(message.get_payload()[K_PAYLOAD - 1], 0x5A);
+
+    let limited = TcpTransportConfig::default();
+    let limited_transport = TcpTransport::new(&limited);
+    let mut again = original.serialize();
+    assert_eq!(
+        limited_transport.parse_next_message(
+            &mut again,
+            &mut parsed,
+            &mut rejection,
+            &mut stage,
+            &mut skip
+        ),
+        TcpParseOutcome::REJECTED
+    );
+    assert_eq!(rejection, Result::BUFFER_OVERFLOW);
 }

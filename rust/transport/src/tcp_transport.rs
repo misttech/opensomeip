@@ -129,7 +129,8 @@ pub struct TcpTransportConfig {
     pub receive_timeout: Duration,
     /// Send timeout.
     pub send_timeout: Duration,
-    /// 8 + MAX_MESSAGE_SIZE, largest accepted frame.
+    /// Default accepts a Length of MAX_MESSAGE_SIZE (8 + 65535). A larger value
+    /// accepts a larger frame; the parser does not keep a second cap.
     pub max_receive_buffer: usize,
     /// Concurrent connections (clamped).
     pub max_connections: usize,
@@ -251,6 +252,7 @@ impl Table {
         slot.conn.remote_endpoint = remote_endpoint;
         slot.conn.state = TcpConnectionState::CONNECTED;
         slot.conn.receive_buffer.clear();
+        slot.conn.framing_skip_remaining = 0;
         slot.conn.update_activity();
         slot.conn.last_magic_cookie = steady_now();
         slot.state = SlotState::ACTIVE;
@@ -338,7 +340,8 @@ impl Default for TcpTransport {
 impl TcpTransport {
     /// The size of the SOME/IP header.
     pub const SOMEIP_HEADER_SIZE: usize = 16;
-    /// The largest Length a frame may carry.
+    /// Default Length ceiling. parse_next_message accepts a larger Length when
+    /// max_receive_buffer is raised above 8 + MAX_MESSAGE_SIZE.
     pub const MAX_MESSAGE_SIZE: usize = 65535;
 
     /// Constructor.
@@ -815,6 +818,9 @@ impl Inner {
             slot.conn.socket_fd = SOMEIP_INVALID_SOCKET;
             slot.conn.state = TcpConnectionState::DISCONNECTED;
             slot.conn.receive_buffer.clear();
+            // The skip counter drains one stream. Leaving it set drops the next
+            // peer's frames when this slot is reused.
+            slot.conn.framing_skip_remaining = 0;
             // Retires every handle taken on the session that just ended, before the
             // slot can be handed to a new peer.
             slot.generation = slot.generation.wrapping_add(1);
@@ -1476,7 +1482,12 @@ impl Inner {
 
         let length_from_client_id = read_be32_at(buffer, 4) as usize;
 
-        if !(8..=TcpTransport::MAX_MESSAGE_SIZE).contains(&length_from_client_id) {
+        // Length is 32 bits. Reject only values that cannot be a SOME/IP length or
+        // that overflow usize when the 8-byte prefix is added. A Length that merely
+        // exceeds the configured receive buffer is BUFFER_OVERFLOW below, including
+        // values above the historical 65535 ceiling.
+        let length_unrepresentable = length_from_client_id > usize::MAX - 8;
+        if length_from_client_id < 8 || length_unrepresentable {
             *message = populate_ids_from_header(buffer);
             // Resynchronise on the next Magic Cookie, if the buffer holds one.
             let cookie = (1..)

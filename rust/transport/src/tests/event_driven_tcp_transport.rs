@@ -24,7 +24,7 @@ use std::vec::Vec;
 
 use opensomeip_common::Result;
 use opensomeip_e2e::{E2EConfig, E2EProtection, E2EReceiveBinding, E2EReceivePolicy};
-use opensomeip_someip::{Message, MessagePtr, MessageType, ReturnCode};
+use opensomeip_someip::{Message, MessageId, MessagePtr, MessageType, RequestId, ReturnCode};
 
 use crate::{
     Endpoint, EventDrivenTcpTransport, EventDrivenTcpTransportConfig, ITcpSocketAdapter,
@@ -1153,6 +1153,82 @@ fn application_managed_e2e_exposes_metadata() {
     assert_eq!(listener.message_payload(0), flipped);
     assert!(listener.message_has_e2e(0));
     assert_eq!(protection.validate(&listener.message_at(0), &e2e_config), Result::INVALID_ARGUMENT);
+
+    let _ = transport.stop();
+}
+
+/// TC_ED_TCP_PAYLOAD_64K.
+///
+/// Event-driven TCP delivers a payload above 65535 when the buffer allows it.
+#[test]
+fn configured_buffer_accepts_payload_above_64_kib() {
+    const K_PAYLOAD: usize = 65536;
+    let mut original = Message::with_ids(
+        MessageId::new(0x1234, 0x0001),
+        RequestId::new(0x0001, 0x0001),
+        MessageType::REQUEST,
+        ReturnCode::E_OK,
+    );
+    original.set_payload(vec![0x5A; K_PAYLOAD]);
+    assert!(original.is_valid());
+    let wire = original.serialize();
+
+    let adapter = MockTcpAdapter::new();
+    let mut config = EventDrivenTcpTransportConfig::default();
+    config.max_receive_buffer = wire.len();
+    let transport = transport_with(&adapter, &config);
+    let listener = TestEventTcpListener::new();
+    transport.set_listener(Some(listener.clone()));
+
+    assert_eq!(transport.initialize(&Endpoint::new(b"127.0.0.1", 0)), Result::SUCCESS);
+    assert_eq!(transport.start(), Result::SUCCESS);
+    adapter.inject_connected(&Endpoint::with_protocol(b"10.0.0.1", 5000, TransportProtocol::TCP));
+    adapter.inject_receive(&wire);
+
+    assert!(listener.wait_for_message(DEFAULT_WAIT));
+    assert_eq!(listener.rejection_count(), 0);
+    assert_eq!(listener.message_payload(0).len(), K_PAYLOAD);
+    assert_eq!(listener.message_payload(0)[0], 0x5A);
+
+    let _ = transport.stop();
+}
+
+/// TC_ED_TCP_LENGTH_WRAP.
+///
+/// A Length that wraps u32 addition is rejected instead of spinning.
+#[test]
+fn huge_declared_length_does_not_spin() {
+    let adapter = MockTcpAdapter::new();
+    let transport = transport(&adapter);
+    let listener = TestEventTcpListener::new();
+    transport.set_listener(Some(listener.clone()));
+
+    assert_eq!(transport.initialize(&Endpoint::new(b"127.0.0.1", 0)), Result::SUCCESS);
+    assert_eq!(transport.start(), Result::SUCCESS);
+    adapter.inject_connected(&Endpoint::with_protocol(b"10.0.0.1", 5000, TransportProtocol::TCP));
+
+    let mut header: Vec<u8> = vec![0; 16];
+    header[0] = 0x12;
+    header[1] = 0x34;
+    header[3] = 0x01;
+    header[4] = 0xFF;
+    header[5] = 0xFF;
+    header[6] = 0xFF;
+    header[7] = 0xF8;
+    header[11] = 0x01;
+    header[12] = 0x01;
+    adapter.inject_receive(&header);
+
+    assert!(listener.wait_for_rejection(DEFAULT_WAIT));
+    // 0xFFFFFFF8 fits in a 64-bit size and is only too big for the buffer. On a 32-bit
+    // usize it is not representable, so the parser resyncs.
+    let declared_length: u32 = 0xFFFF_FFF8;
+    let length_unrepresentable = declared_length as usize > usize::MAX - 8;
+    assert_eq!(
+        listener.last_rejection_result(),
+        if length_unrepresentable { Result::MALFORMED_MESSAGE } else { Result::BUFFER_OVERFLOW }
+    );
+    assert_eq!(listener.message_count(), 0);
 
     let _ = transport.stop();
 }

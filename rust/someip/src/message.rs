@@ -35,8 +35,11 @@ pub type MessagePtr = Arc<Message>;
 
 const HEADER_SIZE: usize = 16;
 const MIN_MESSAGE_SIZE: usize = HEADER_SIZE;
-/// Much larger for TCP.
-const MAX_TCP_PAYLOAD_SIZE: usize = 65535;
+// Length is a 32-bit count of bytes from Request ID through the end, so the
+// payload itself may exceed one UDP datagram. SOME/IP-TP and TCP apply their own
+// configured ceilings. The static backend's SOMEIP_MAX_TCP_PAYLOAD_SIZE is not
+// ported (PORTING.md rule 4).
+const MAX_TCP_PAYLOAD_SIZE: usize = 0xFFFF_FFFF - 8;
 
 /// SOME/IP message structure.
 ///
@@ -416,8 +419,13 @@ impl Message {
     /// Validate message payload. Implements REQ_MSG_013. Satisfies
     /// feat_req_someiptp_760.
     pub fn has_valid_payload(&self) -> bool {
-        // Check payload size limits
-        self.payload.len() <= MAX_TCP_PAYLOAD_SIZE
+        // Payload plus the 8 Length-covered header bytes and any E2E region must
+        // still fit in the 32-bit Length field.
+        if self.payload.len() > MAX_TCP_PAYLOAD_SIZE {
+            return false;
+        }
+        let counted = 8_u64 + self.e2e_on_wire_size() as u64 + self.payload.len() as u64;
+        counted <= 0xFFFF_FFFF
     }
 
     // Component validation methods
@@ -1326,7 +1334,7 @@ mod tests {
 
         assert_eq!(msg.try_deserialize(&valid_request_wire(), true), Result::MALFORMED_MESSAGE);
 
-        // Payload 65536 exceeds MAX_TCP_PAYLOAD_SIZE (65535).
+        // A 65536-byte payload fits in the 32-bit Length field.
         let mut oversized = vec![0_u8; 16 + 65536];
         oversized[0] = 0x12;
         oversized[1] = 0x34;
@@ -1336,7 +1344,9 @@ mod tests {
         oversized[11] = 0x01; // session
         oversized[12] = SOMEIP_PROTOCOL_VERSION;
         oversized[14] = MessageType::REQUEST.0;
-        assert_eq!(msg.try_deserialize(&oversized, false), Result::BUFFER_OVERFLOW);
+        assert_eq!(msg.try_deserialize(&oversized, false), Result::SUCCESS);
+        assert_eq!(msg.get_payload().len(), 65536);
+        assert!(msg.is_valid());
 
         let mut round_trip = Message::new();
         assert_eq!(round_trip.try_deserialize(&valid_request_wire(), false), Result::SUCCESS);
